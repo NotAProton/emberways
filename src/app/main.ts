@@ -114,10 +114,15 @@ async function open(next: City, wantedSpan = spanFor(next.pop)): Promise<void> {
   renderer.clearRoads();
   mapFade = 0;
   label.textContent = next.name;
-  document.title = `${next.name} · Emberways`;
+  // The demo behind the search box keeps the page's own title, which is what search engines index.
+  if (!attract) entitle();
   send({ t: "reset", gen });
   say("Loading streets");
   await fill();
+}
+
+function entitle(): void {
+  document.title = `${city.name} · Emberways`;
 }
 
 /** Loads whatever tiles the current view needs and does not have. */
@@ -313,8 +318,8 @@ function prompt(): void {
 
 // --- search box -----------------------------------------------------------------
 
-const here = JSON.parse($("here").textContent || "null") as { name: string; lat: number; lon: number } | null;
-const near: City | null = here?.name ? { ...here, region: "Near you", pop: 0 } : null;
+const here = JSON.parse($("here").textContent || "null") as Partial<City> & Pick<City, "name" | "lat" | "lon"> | null;
+const near: City | null = here?.name ? { region: "Near you", pop: 0, ...here } : null;
 
 const finder = createFinder({
   input,
@@ -347,6 +352,7 @@ function closeFinder(): void {
   input.blur();
   if (attract) {
     attract = false;
+    entitle();
     clear();
   }
 }
