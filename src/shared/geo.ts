@@ -20,7 +20,7 @@ export const metresPerUnit = (lat: number): number =>
   (40_075_016.686 * Math.cos((lat * Math.PI) / 180)) / (TILES * EXTENT);
 
 /** Bump when the tile format or road selection changes: it is part of every tile URL. */
-export const TILE_PATH = "/r/1/";
+export const TILE_PATH = "/r/2/";
 export const tileUrl = (x: number, y: number): string => `${TILE_PATH}${x}/${y}`;
 
 /** The four tiles closest to a point: what every screen needs first. */

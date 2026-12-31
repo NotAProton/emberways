@@ -26,6 +26,13 @@ test("tiles survive a round trip at any chunk size", () => {
   }
 });
 
+test("lines that touch are joined, unless one is a bridge", () => {
+  const got: Lines[] = [];
+  const street = lines(3, [[10, 10, 20, 20], [40, 40, 20, 20], [40, 40, 900, 4096], [900, 4096, 10, 4000]], [0, 0, 1, 0]);
+  new TileStream().push(encodeTile([street]), (l) => got.push(l));
+  assert.deepEqual(asText(got[0]!), ["0:10,10,20,20,40,40", "0:900,4096,10,4000", "1:40,40,900,4096"]);
+});
+
 test("a partial tile already yields its major roads", () => {
   const bytes = encodeTile([lines(0, [[1, 1, 2, 2]], [0]), lines(3, [[5, 5, 5, 900]], [0])]);
   const got: Lines[] = [];

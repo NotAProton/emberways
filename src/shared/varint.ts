@@ -51,6 +51,12 @@ export class Writer {
   s(v: number): void {
     this.u(((v << 1) ^ (v >> 31)) >>> 0);
   }
+  /** Little-endian 16 bits. */
+  short(v: number): void {
+    this.room(2);
+    this.b[this.p++] = v & 255;
+    this.b[this.p++] = v >> 8;
+  }
   bytes(src: Uint8Array): void {
     this.room(src.length);
     this.b.set(src, this.p);
