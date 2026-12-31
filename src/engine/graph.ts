@@ -9,8 +9,11 @@
  *   2. ground-level segments that cross are split at the crossing
  *   3. loose ends are joined to the nearest street within a few metres
  *
- * Everything is flat typed arrays; a 25 km city builds in well under a second.
+ * Steps 1 and 2 run as each piece of a tile arrives, while the rest is downloading, so
+ * little is left to do once the last one is in. Everything is flat typed arrays.
  */
+import { EXTENT, type Lines } from "../shared/roads.ts";
+
 export interface Graph {
   nodes: number;
   x: Float32Array<ArrayBuffer>;
@@ -25,320 +28,383 @@ export interface Graph {
   rank: Uint8Array<ArrayBuffer>;
   /** 1 for nodes in the largest connected component. */
   main: Uint8Array<ArrayBuffer>;
-  mainShare: number;
 }
 
-export interface Segments {
-  /** ax, ay, bx, by per segment in world units. */
-  pts: Int32Array;
-  rank: Uint8Array;
-  elevated: Uint8Array;
-  count: number;
-}
-
+/** Tiles per side of the world. Coordinates stay below 2^16. */
+export const WORLD = 15;
 const CELL = 5; // 32 units, about 60 m
+const WIDE = 7;
+const SIDE = 1 << WIDE; // cells per side of a tile
 const SNAP = 3.2; // units
+/** A segment is listed in every cell within this distance, so loose ends find it. */
+const PAD = 4;
+const LAST = WORLD * SIDE - 1;
 
-/** Uniform grid over segments, stored as CSR. */
-function buildGrid(s: Segments, w: number, h: number) {
-  const { pts, count } = s;
-  const first = new Uint32Array(w * h + 1);
-  const visit = (fn: (cell: number, seg: number) => void) => {
-    for (let i = 0; i < count; i++) {
-      const q = i * 4;
-      const ax = pts[q]!, ay = pts[q + 1]!, bx = pts[q + 2]!, by = pts[q + 3]!;
-      // Pad by the snap radius so loose ends find streets just across a cell edge.
-      const x0 = Math.max(0, (Math.min(ax, bx) - 4) >> CELL);
-      const x1 = Math.min(w - 1, (Math.max(ax, bx) + 4) >> CELL);
-      const y0 = Math.max(0, (Math.min(ay, by) - 4) >> CELL);
-      const y1 = Math.min(h - 1, (Math.max(ay, by) + 4) >> CELL);
-      if (x0 === x1 || y0 === y1) {
-        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) fn(y * w + x, i);
-        continue;
-      }
-      // Long diagonals: visit only the columns the segment covers in each row.
-      const dx = bx - ax, dy = by - ay;
-      for (let y = y0; y <= y1; y++) {
-        const top = (y << CELL) - 4, bottom = ((y + 1) << CELL) + 4;
-        let t0 = 0, t1 = 1;
-        if (dy !== 0) {
-          const a = (top - ay) / dy, b = (bottom - ay) / dy;
-          t0 = Math.max(0, Math.min(a, b));
-          t1 = Math.min(1, Math.max(a, b));
-        }
-        const u = ax + dx * t0, v = ax + dx * t1;
-        const c0 = Math.max(x0, (Math.min(u, v) - 4) >> CELL);
-        const c1 = Math.min(x1, (Math.max(u, v) + 4) >> CELL);
-        for (let x = c0; x <= c1; x++) fn(y * w + x, i);
+type Typed = Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer> | Int32Array<ArrayBuffer> | Uint16Array<ArrayBuffer> | Uint8Array<ArrayBuffer>;
+
+/** Returns the array itself when it already holds n values, else a larger copy. */
+function room<T extends Typed>(old: T, n: number): T {
+  if (n <= old.length) return old;
+  const next = new (old.constructor as new (n: number) => T)(Math.max(n, old.length * 2));
+  next.set(old);
+  return next;
+}
+
+export class GraphBuilder {
+  // Nodes, found by coordinate through an open-addressing hash table.
+  private nodes = 0;
+  private nx = new Float32Array(1 << 15);
+  private ny = new Float32Array(1 << 15);
+  /** The segment ending at each node, plus one, or -1 when several do. */
+  private owner = new Int32Array(1 << 15);
+  /** Union-find forest: nodes with the same root are connected. */
+  private root = new Uint32Array(1 << 15);
+  private bits = 16;
+  private table = new Int32Array(1 << 16).fill(-1);
+
+  // Segments: ax, ay, bx, by in world units, and their end nodes.
+  private count = 0;
+  private pts = new Float32Array(1 << 17);
+  private a = new Uint32Array(1 << 15);
+  private b = new Uint32Array(1 << 15);
+  private rank = new Uint8Array(1 << 15);
+  private elevated = new Uint8Array(1 << 15);
+
+  // One linked list of segments per cell. Entry 0 ends a list.
+  private readonly tiles: (Uint32Array<ArrayBuffer> | undefined)[] = [];
+  private items = 1;
+  private item = new Uint32Array(1 << 16);
+  private next = new Uint32Array(1 << 16);
+
+  // Split points as parallel lists, sorted per segment at the end.
+  private cuts = 0;
+  private cutSeg = new Uint32Array(1 << 14);
+  private cutT = new Float32Array(1 << 14);
+  private cutNode = new Uint32Array(1 << 14);
+
+  /** Adds lines from the tile at world position (tx, ty). */
+  add(tx: number, ty: number, { rank, xy, start, elevated }: Lines): void {
+    const lines = elevated.length;
+    const points = xy.length >> 1;
+    this.reserve(points);
+    const ox = tx * EXTENT;
+    const oy = ty * EXTENT;
+    const { pts } = this;
+    for (let i = 0; i < lines; i++) {
+      const up = elevated[i]!;
+      const end = start[i + 1]!;
+      let j = start[i]!;
+      let ax = xy[j * 2]! + ox;
+      let ay = xy[j * 2 + 1]! + oy;
+      let a = this.nodeAt(ax, ay);
+      while (++j < end) {
+        const bx = xy[j * 2]! + ox;
+        const by = xy[j * 2 + 1]! + oy;
+        const b = this.nodeAt(bx, by);
+        const s = this.count++;
+        pts[s * 4] = ax;
+        pts[s * 4 + 1] = ay;
+        pts[s * 4 + 2] = bx;
+        pts[s * 4 + 3] = by;
+        this.a[s] = a;
+        this.b[s] = b;
+        this.owner[a] = this.owner[a] ? -1 : s + 1;
+        this.owner[b] = this.owner[b] ? -1 : s + 1;
+        this.join(a, b);
+        this.rank[s] = rank;
+        this.elevated[s] = up;
+        this.place(s, ax, ay, bx, by, up);
+        ax = bx;
+        ay = by;
+        a = b;
       }
     }
-  };
-  visit((c) => first[c + 1]!++);
-  for (let i = 0; i < w * h; i++) first[i + 1]! += first[i]!;
-  const fill = first.slice();
-  const items = new Uint32Array(first[w * h]!);
-  visit((c, i) => (items[fill[c]!++] = i));
-  return { first, items };
-}
+  }
 
-export function buildGraph(s: Segments, width: number, height: number): Graph {
-  const { pts, count, elevated } = s;
+  private reserve(points: number): void {
+    const n = this.nodes + points;
+    this.growNodes(n);
+    while (1 << this.bits < n * 2) {
+      this.bits++;
+      this.table = new Int32Array(1 << this.bits).fill(-1);
+      const mask = (1 << this.bits) - 1;
+      for (let i = 0; i < this.nodes; i++) {
+        let h = this.hash(this.nx[i]!, this.ny[i]!);
+        while (this.table[h]! >= 0) h = (h + 1) & mask;
+        this.table[h] = i;
+      }
+    }
+    const s = this.count + points;
+    this.pts = room(this.pts, s * 4);
+    this.a = room(this.a, s);
+    this.b = room(this.b, s);
+    this.rank = room(this.rank, s);
+    this.elevated = room(this.elevated, s);
+  }
 
-  // 1. Identical points share a node (open-addressing hash on the packed coordinate).
-  let bits = 4;
-  while (1 << bits < count * 4) bits++;
-  const mask = (1 << bits) - 1;
-  const table = new Int32Array(1 << bits).fill(-1);
-  let cap = count * 2 + 16;
-  let nx = new Float32Array(cap);
-  let ny = new Float32Array(cap);
-  let nodes = 0;
-  const nodeAt = (x: number, y: number): number => {
-    let h = (Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca6b)) >>> (32 - bits);
+  private growNodes(n: number): void {
+    this.nx = room(this.nx, n);
+    this.ny = room(this.ny, n);
+    this.owner = room(this.owner, n);
+    this.root = room(this.root, n);
+  }
+
+  private hash(x: number, y: number): number {
+    return (Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca6b)) >>> (32 - this.bits);
+  }
+
+  private nodeAt(x: number, y: number): number {
+    const { table, nx, ny } = this;
+    const mask = table.length - 1;
+    let h = this.hash(x, y);
     for (;;) {
       const n = table[h]!;
       if (n < 0) {
-        nx[nodes] = x;
-        ny[nodes] = y;
-        return (table[h] = nodes++);
+        nx[this.nodes] = x;
+        ny[this.nodes] = y;
+        this.root[this.nodes] = this.nodes;
+        return (table[h] = this.nodes++);
       }
       if (nx[n] === x && ny[n] === y) return n;
       h = (h + 1) & mask;
     }
-  };
-  const a = new Uint32Array(count);
-  const b = new Uint32Array(count);
-  for (let i = 0; i < count; i++) {
-    a[i] = nodeAt(pts[i * 4]!, pts[i * 4 + 1]!);
-    b[i] = nodeAt(pts[i * 4 + 2]!, pts[i * 4 + 3]!);
-  }
-  const degree = new Uint16Array(nodes);
-  for (let i = 0; i < count; i++) {
-    degree[a[i]!]!++;
-    degree[b[i]!]!++;
   }
 
-  const w = (width >> CELL) + 1;
-  const h = (height >> CELL) + 1;
-  const grid = buildGrid(s, w, h);
-
-  const addNode = (x: number, y: number): number => {
-    if (nodes === cap) {
-      cap *= 2;
-      const gx = new Float32Array(cap);
-      const gy = new Float32Array(cap);
-      gx.set(nx);
-      gy.set(ny);
-      nx = gx;
-      ny = gy;
+  /** Lists a segment in each cell it passes, after cutting it against what is there. */
+  private place(s: number, ax: number, ay: number, bx: number, by: number, up: number): void {
+    const loX = ax < bx ? ax : bx, hiX = ax < bx ? bx : ax;
+    const loY = ay < by ? ay : by, hiY = ay < by ? by : ay;
+    const x0 = Math.max(0, (loX - PAD) >> CELL), x1 = Math.min(LAST, (hiX + PAD) >> CELL);
+    const y0 = Math.max(0, (loY - PAD) >> CELL), y1 = Math.min(LAST, (hiY + PAD) >> CELL);
+    if (x0 === x1 || y0 === y1) {
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) this.visit(s, x, y, up);
+      return;
     }
-    nx[nodes] = x;
-    ny[nodes] = y;
-    return nodes++;
-  };
+    // Long diagonals: visit only the columns the segment covers in each row.
+    const dx = bx - ax, dy = by - ay;
+    for (let y = y0; y <= y1; y++) {
+      const top = (y << CELL) - PAD, bottom = ((y + 1) << CELL) + PAD;
+      let t0 = 0, t1 = 1;
+      if (dy !== 0) {
+        const a = (top - ay) / dy, b = (bottom - ay) / dy;
+        t0 = Math.max(0, Math.min(a, b));
+        t1 = Math.min(1, Math.max(a, b));
+      }
+      const u = ax + dx * t0, v = ax + dx * t1;
+      const c0 = Math.max(x0, (Math.min(u, v) - PAD) >> CELL);
+      const c1 = Math.min(x1, (Math.max(u, v) + PAD) >> CELL);
+      for (let x = c0; x <= c1; x++) this.visit(s, x, y, up);
+    }
+  }
 
-  // Split points, gathered as parallel lists and sorted per segment later.
-  const cutSeg: number[] = [];
-  const cutT: number[] = [];
-  const cutNode: number[] = [];
+  private visit(s0: number, cx: number, cy: number, up: number): void {
+    const t = (cy >> WIDE) * WORLD + (cx >> WIDE);
+    const heads = (this.tiles[t] ??= new Uint32Array(SIDE * SIDE));
+    const c = ((cy & (SIDE - 1)) << WIDE) | (cx & (SIDE - 1));
+    const head = heads[c]!;
+    if (!up) this.cross(s0, head, cx, cy);
+    if (this.items === this.item.length) {
+      this.item = room(this.item, this.items + 1);
+      this.next = room(this.next, this.items + 1);
+    }
+    this.item[this.items] = s0;
+    this.next[this.items] = head;
+    heads[c] = this.items++;
+  }
 
-  // 2. Crossings between ground-level segments.
-  for (let cy = 0; cy < h; cy++) {
-    for (let cx = 0; cx < w; cx++) {
-      const c = cy * w + cx;
-      const from = grid.first[c]!;
-      const end = grid.first[c + 1]!;
-      for (let i = from; i < end; i++) {
-        const s0 = grid.items[i]!;
-        if (elevated[s0]) continue;
-        const q = s0 * 4;
-        const ax = pts[q]!, ay = pts[q + 1]!, bx = pts[q + 2]!, by = pts[q + 3]!;
-        const rx = bx - ax, ry = by - ay;
-        const loX = ax < bx ? ax : bx, hiX = ax < bx ? bx : ax;
-        const loY = ay < by ? ay : by, hiY = ay < by ? by : ay;
-        for (let j = i + 1; j < end; j++) {
-          const s1 = grid.items[j]!;
-          if (elevated[s1]) continue;
-          const p = s1 * 4;
-          const ux = pts[p]!, uy = pts[p + 1]!, vx = pts[p + 2]!, vy = pts[p + 3]!;
-          if ((ux < loX && vx < loX) || (ux > hiX && vx > hiX)) continue;
-          if ((uy < loY && vy < loY) || (uy > hiY && vy > hiY)) continue;
-          if (a[s0] === a[s1] || a[s0] === b[s1] || b[s0] === a[s1] || b[s0] === b[s1]) continue;
-          const sx = vx - ux, sy = vy - uy;
-          const den = rx * sy - ry * sx;
-          if (den === 0) continue;
-          const t = ((ux - ax) * sy - (uy - ay) * sx) / den;
-          if (t < 0 || t > 1) continue;
-          const u = ((ux - ax) * ry - (uy - ay) * rx) / den;
-          if (u < 0 || u > 1) continue;
-          const x = ax + rx * t, y = ay + ry * t;
-          // Report each crossing only from the cell that contains it.
-          if (x >> CELL !== cx || y >> CELL !== cy) continue;
-          const n =
-            t === 0 ? a[s0]! : t === 1 ? b[s0]! : u === 0 ? a[s1]! : u === 1 ? b[s1]! : addNode(x, y);
-          if (t > 0 && t < 1) cutSeg.push(s0), cutT.push(t), cutNode.push(n);
-          if (u > 0 && u < 1) cutSeg.push(s1), cutT.push(u), cutNode.push(n);
-        }
+  private cross(s0: number, head: number, cx: number, cy: number): void {
+    const { pts, a, b, elevated, item, next } = this;
+    const a0 = a[s0]!, b0 = b[s0]!;
+    const ax = pts[s0 * 4]!, ay = pts[s0 * 4 + 1]!, bx = pts[s0 * 4 + 2]!, by = pts[s0 * 4 + 3]!;
+    const rx = bx - ax, ry = by - ay;
+    const loX = ax < bx ? ax : bx, hiX = ax < bx ? bx : ax;
+    const loY = ay < by ? ay : by, hiY = ay < by ? by : ay;
+    for (let i = head; i; i = next[i]!) {
+      const s1 = item[i]!;
+      const p = s1 * 4;
+      const ux = pts[p]!, vx = pts[p + 2]!;
+      if ((ux < loX && vx < loX) || (ux > hiX && vx > hiX)) continue;
+      const uy = pts[p + 1]!, vy = pts[p + 3]!;
+      if ((uy < loY && vy < loY) || (uy > hiY && vy > hiY)) continue;
+      const a1 = a[s1]!, b1 = b[s1]!;
+      if (a0 === a1 || a0 === b1 || b0 === a1 || b0 === b1 || elevated[s1]) continue;
+      const sx = vx - ux, sy = vy - uy;
+      const den = rx * sy - ry * sx;
+      if (den === 0) continue;
+      const t = ((ux - ax) * sy - (uy - ay) * sx) / den;
+      if (t < 0 || t > 1) continue;
+      const u = ((ux - ax) * ry - (uy - ay) * rx) / den;
+      if (u < 0 || u > 1) continue;
+      const x = ax + rx * t, y = ay + ry * t;
+      // Report each crossing only from the cell that contains it.
+      if (x >> CELL !== cx || y >> CELL !== cy) continue;
+      let n = t === 0 ? a0 : t === 1 ? b0 : u === 0 ? a1 : u === 1 ? b1 : -1;
+      if (n < 0) {
+        n = this.nodes++;
+        this.growNodes(this.nodes);
+        this.nx[n] = x;
+        this.ny[n] = y;
+        this.root[n] = n;
+      }
+      if (t > 0 && t < 1) this.cut(s0, t, n);
+      if (u > 0 && u < 1) this.cut(s1, u, n);
+    }
+  }
+
+  private find(n: number): number {
+    const { root } = this;
+    while (root[n] !== n) n = root[n] = root[root[n]!]!;
+    return n;
+  }
+
+  private join(p: number, q: number): void {
+    const a = this.find(p);
+    const b = this.find(q);
+    // The older node stays the root, which keeps the forest shallow.
+    if (a < b) this.root[b] = a;
+    else this.root[a] = b;
+  }
+
+  private cut(seg: number, t: number, node: number): void {
+    this.join(this.a[seg]!, node);
+    const i = this.cuts++;
+    if (i === this.cutSeg.length) {
+      this.cutSeg = room(this.cutSeg, i + 1);
+      this.cutT = room(this.cutT, i + 1);
+      this.cutNode = room(this.cutNode, i + 1);
+    }
+    this.cutSeg[i] = seg;
+    this.cutT[i] = t;
+    this.cutNode[i] = node;
+  }
+
+  /** Joins loose ends and lays out the graph for searching. Null without any streets. */
+  finish(): Graph | null {
+    if (!this.count) return null;
+    const joins: number[] = [];
+    for (let n = 0; n < this.nodes; n++) if (this.owner[n]! > 0) this.loose(this.owner[n]! - 1, n, joins);
+
+    // Chain each segment through its split points.
+    const { count, cuts, cutSeg, cutT, cutNode, a, b } = this;
+    const firstCut = new Uint32Array(count + 2);
+    for (let i = 0; i < cuts; i++) firstCut[cutSeg[i]! + 2]!++;
+    for (let i = 2; i < count + 2; i++) firstCut[i]! += firstCut[i - 1]!;
+    const order = new Uint32Array(cuts);
+    for (let i = 0; i < cuts; i++) order[firstCut[cutSeg[i]! + 1]!++] = i;
+
+    const most = count + cuts + joins.length / 2;
+    const ea = new Uint32Array(most);
+    const eb = new Uint32Array(most);
+    const rank = new Uint8Array(most);
+    let edges = 0;
+    for (let i = 0; i < count; i++) {
+      const lo = firstCut[i]!;
+      const hi = firstCut[i + 1]!;
+      for (let k = lo + 1; k < hi; k++) {
+        const c = order[k]!;
+        let j = k - 1;
+        while (j >= lo && cutT[order[j]!]! > cutT[c]!) order[j + 1] = order[j--]!;
+        order[j + 1] = c;
+      }
+      let from = a[i]!;
+      for (let k = lo; k <= hi; k++) {
+        const to = k < hi ? cutNode[order[k]!]! : b[i]!;
+        if (to === from) continue;
+        ea[edges] = from;
+        eb[edges] = to;
+        rank[edges++] = this.rank[i]!;
+        from = to;
       }
     }
+    for (let i = 0; i < joins.length; i += 2) {
+      ea[edges] = joins[i]!;
+      eb[edges] = joins[i + 1]!;
+      rank[edges++] = 3;
+      this.join(joins[i]!, joins[i + 1]!);
+    }
+    const x = this.nx.slice(0, this.nodes);
+    const y = this.ny.slice(0, this.nodes);
+    return { ...adjacency(x, y, edges, ea, eb), rank: rank.slice(0, edges), main: this.largest() };
   }
 
-  // 3. Loose ends join the closest street nearby.
-  const joinA: number[] = [];
-  const joinB: number[] = [];
-  const loose = (seg: number, n: number) => {
-    if (degree[n] !== 1) return;
-    const x = nx[n]!, y = ny[n]!;
-    const cx = Math.min(w - 1, x >> CELL), cy = Math.min(h - 1, y >> CELL);
-    const c = cy * w + cx;
+  /** Marks the largest connected part, so a search between two points in it succeeds. */
+  private largest(): Uint8Array<ArrayBuffer> {
+    const { nodes, root } = this;
+    const size = new Uint32Array(nodes);
+    let best = 0;
+    for (let n = 0; n < nodes; n++) {
+      const r = (root[n] = this.find(n));
+      if (++size[r]! > size[best]!) best = r;
+    }
+    const main = new Uint8Array(nodes);
+    for (let n = 0; n < nodes; n++) if (root[n] === best) main[n] = 1;
+    return main;
+  }
+
+  /** Attaches a dead end to the closest street nearby, if there is one. */
+  private loose(seg: number, n: number, joins: number[]): void {
+    const { pts, item, next } = this;
+    const x = this.nx[n]!, y = this.ny[n]!;
+    const cx = Math.min(LAST, x >> CELL), cy = Math.min(LAST, y >> CELL);
+    const heads = this.tiles[(cy >> WIDE) * WORLD + (cx >> WIDE)];
+    if (!heads) return;
     let best = SNAP * SNAP;
     let hit = -1;
-    let hitT = 0;
-    for (let i = grid.first[c]!; i < grid.first[c + 1]!; i++) {
-      const o = grid.items[i]!;
-      if (o === seg) continue;
-      const p = o * 4;
+    let at = 0;
+    for (let i = heads[((cy & (SIDE - 1)) << WIDE) | (cx & (SIDE - 1))]!; i; i = next[i]!) {
+      const s = item[i]!;
+      if (s === seg) continue;
+      const p = s * 4;
       const ux = pts[p]!, uy = pts[p + 1]!;
       const sx = pts[p + 2]! - ux, sy = pts[p + 3]! - uy;
-      const len = sx * sx + sy * sy;
-      if (!len) continue;
-      let t = ((x - ux) * sx + (y - uy) * sy) / len;
+      let t = ((x - ux) * sx + (y - uy) * sy) / (sx * sx + sy * sy);
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const ex = ux + sx * t - x, ey = uy + sy * t - y;
       const d = ex * ex + ey * ey;
       if (d < best) {
         best = d;
-        hit = o;
-        hitT = t;
+        hit = s;
+        at = t;
       }
     }
     if (hit < 0) return;
-    if (hitT <= 0) joinA.push(n), joinB.push(a[hit]!);
-    else if (hitT >= 1) joinA.push(n), joinB.push(b[hit]!);
-    else cutSeg.push(hit), cutT.push(hitT), cutNode.push(n);
-  };
-  for (let i = 0; i < count; i++) {
-    loose(i, a[i]!);
-    loose(i, b[i]!);
+    if (at <= 0) joins.push(n, this.a[hit]!);
+    else if (at >= 1) joins.push(n, this.b[hit]!);
+    else this.cut(hit, at, n);
   }
-
-  // Chain each segment through its split points.
-  const cuts = cutSeg.length;
-  const firstCut = new Uint32Array(count + 1);
-  for (let i = 0; i < cuts; i++) firstCut[cutSeg[i]! + 1]!++;
-  for (let i = 0; i < count; i++) firstCut[i + 1]! += firstCut[i]!;
-  const fill = firstCut.slice();
-  const cut = new Uint32Array(cuts);
-  for (let i = 0; i < cuts; i++) cut[fill[cutSeg[i]!]!++] = i;
-
-  const maxEdges = count + cuts + joinA.length;
-  const ea = new Uint32Array(maxEdges);
-  const eb = new Uint32Array(maxEdges);
-  const rank = new Uint8Array(maxEdges);
-  let edges = 0;
-  const link = (p: number, q: number, r: number) => {
-    if (p === q) return;
-    ea[edges] = p;
-    eb[edges] = q;
-    rank[edges++] = r;
-  };
-  for (let i = 0; i < count; i++) {
-    const lo = firstCut[i]!;
-    const hi = firstCut[i + 1]!;
-    for (let k = lo + 1; k < hi; k++) {
-      const c = cut[k]!;
-      let j = k - 1;
-      while (j >= lo && cutT[cut[j]!]! > cutT[c]!) cut[j + 1] = cut[j--]!;
-      cut[j + 1] = c;
-    }
-    let prev = a[i]!;
-    for (let k = lo; k < hi; k++) {
-      const n = cutNode[cut[k]!]!;
-      link(prev, n, s.rank[i]!);
-      prev = n;
-    }
-    link(prev, b[i]!, s.rank[i]!);
-  }
-  for (let i = 0; i < joinA.length; i++) link(joinA[i]!, joinB[i]!, 3);
-
-  return finish(nodes, nx, ny, edges, ea, eb, rank);
 }
 
-function finish(
-  nodes: number,
-  nx: Float32Array,
-  ny: Float32Array,
+/** Turns an edge list into adjacency lists. */
+function adjacency(
+  x: Float32Array<ArrayBuffer>,
+  y: Float32Array<ArrayBuffer>,
   edges: number,
   ea: Uint32Array,
   eb: Uint32Array,
-  rank: Uint8Array,
-): Graph {
-  const x = nx.slice(0, nodes) as Float32Array<ArrayBuffer>;
-  const y = ny.slice(0, nodes) as Float32Array<ArrayBuffer>;
-  const first = new Uint32Array(nodes + 1);
+): Omit<Graph, "rank" | "main"> {
+  const nodes = x.length;
+  // Counting two places ahead lets the fill below leave the final offsets behind.
+  const offset = new Uint32Array(nodes + 2);
   for (let i = 0; i < edges; i++) {
-    first[ea[i]! + 1]!++;
-    first[eb[i]! + 1]!++;
+    offset[ea[i]! + 2]!++;
+    offset[eb[i]! + 2]!++;
   }
-  for (let i = 0; i < nodes; i++) first[i + 1]! += first[i]!;
-  const fill = first.slice();
+  for (let i = 2; i < nodes + 2; i++) offset[i]! += offset[i - 1]!;
   const to = new Uint32Array(edges * 2);
   const cost = new Float32Array(edges * 2);
   const edge = new Uint32Array(edges * 2);
   for (let i = 0; i < edges; i++) {
     const p = ea[i]!, q = eb[i]!;
-    const d = Math.hypot(x[p]! - x[q]!, y[p]! - y[q]!);
-    let k = fill[p]!++;
+    const dx = x[p]! - x[q]!, dy = y[p]! - y[q]!;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    let k = offset[p + 1]!++;
     to[k] = q;
     cost[k] = d;
     edge[k] = i;
-    k = fill[q]!++;
+    k = offset[q + 1]!++;
     to[k] = p;
     cost[k] = d;
     edge[k] = i;
   }
-
-  // Largest connected component, so a search between two snapped points always succeeds.
-  const comp = new Int32Array(nodes).fill(-1);
-  const stack = new Uint32Array(nodes);
-  let best = -1;
-  let bestSize = 0;
-  for (let i = 0, id = 0; i < nodes; i++) {
-    if (comp[i]! >= 0) continue;
-    let top = 0;
-    let size = 0;
-    stack[top++] = i;
-    comp[i] = id;
-    while (top) {
-      const n = stack[--top]!;
-      size++;
-      for (let k = first[n]!; k < first[n + 1]!; k++) {
-        const m = to[k]!;
-        if (comp[m]! < 0) {
-          comp[m] = id;
-          stack[top++] = m;
-        }
-      }
-    }
-    if (size > bestSize) {
-      bestSize = size;
-      best = id;
-    }
-    id++;
-  }
-  const main = new Uint8Array(nodes);
-  let all = 0;
-  let inMain = 0;
-  for (let i = 0; i < nodes; i++) if (comp[i] === best) main[i] = 1;
-  for (let n = 0; n < nodes; n++)
-    for (let k = first[n]!; k < first[n + 1]!; k++) {
-      all += cost[k]!;
-      if (main[n]) inMain += cost[k]!;
-    }
-  return {
-    nodes, x, y, first, to, cost, edge, edges,
-    rank: rank.slice(0, edges) as Uint8Array<ArrayBuffer>,
-    main,
-    mainShare: all ? inMain / all : 0,
-  };
+  return { nodes, x, y, first: offset.subarray(0, nodes + 1), to, cost, edge, edges };
 }

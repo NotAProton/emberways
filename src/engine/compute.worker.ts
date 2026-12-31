@@ -1,7 +1,7 @@
 import { roadsFromMvt } from "../shared/mvt.ts";
-import { EXTENT, TileStream, ZOOM, type Lines } from "../shared/roads.ts";
+import { TileStream, ZOOM, type Lines } from "../shared/roads.ts";
 import { astar } from "./astar.ts";
-import { buildGraph, type Graph } from "./graph.ts";
+import { GraphBuilder, type Graph } from "./graph.ts";
 import type { FromWorker, Spot, ToWorker } from "./protocol.ts";
 import { buildTimeline } from "./timeline.ts";
 
@@ -9,13 +9,14 @@ const post = (m: FromWorker, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: FromWorker, t: Transferable[]): void }).postMessage(m, transfer);
 
 let gen = -1;
-let parts: { x: number; y: number; lines: Lines }[] = [];
+let builder = new GraphBuilder();
+let waiting: { x: number; y: number; lines: Lines }[] = [];
 let streams = new Map<number, TileStream>();
-let graph: Graph | undefined;
+let graph: Graph | null = null;
 
-/** Keeps the lines for the graph and sends plain segments to the GPU. */
+/** Sends plain segments to the GPU at once and leaves the graph for a quiet moment. */
 function accept(x: number, y: number, lines: Lines): void {
-  parts.push({ x, y, lines });
+  if (waiting.push({ x, y, lines }) === 1) turn.port2.postMessage(0);
   const { xy, start, elevated, rank } = lines;
   const seg = new Uint16Array((xy.length / 2 - elevated.length) * 4);
   let q = 0;
@@ -29,44 +30,19 @@ function accept(x: number, y: number, lines: Lines): void {
   if (q) post({ t: "roads", gen, x, y, rank, seg }, [seg.buffer]);
 }
 
+/** Adds one waiting piece to the graph. Pieces take turns with newly arrived tiles. */
+const turn = new MessageChannel();
+turn.port1.onmessage = () => {
+  const part = waiting.shift();
+  if (part) builder.add(part.x, part.y, part.lines);
+  if (waiting.length) turn.port2.postMessage(0);
+};
+
 function build(): void {
-  let count = 0;
-  let x0 = Infinity, y0 = Infinity, x1 = 0, y1 = 0;
-  for (const { x, y, lines } of parts) {
-    count += lines.xy.length / 2 - lines.elevated.length;
-    x0 = Math.min(x0, x);
-    y0 = Math.min(y0, y);
-    x1 = Math.max(x1, x + 1);
-    y1 = Math.max(y1, y + 1);
-  }
-  graph = undefined;
-  if (!count) return;
-  const pts = new Int32Array(count * 4);
-  const rank = new Uint8Array(count);
-  const up = new Uint8Array(count);
-  let k = 0;
-  for (const { x, y, lines } of parts) {
-    const ox = (x - x0) * EXTENT;
-    const oy = (y - y0) * EXTENT;
-    const { xy, start, elevated } = lines;
-    for (let i = 0; i < elevated.length; i++)
-      for (let j = start[i]! * 2, end = start[i + 1]! * 2 - 2; j < end; j += 2) {
-        const q = k * 4;
-        pts[q] = xy[j]! + ox;
-        pts[q + 1] = xy[j + 1]! + oy;
-        pts[q + 2] = xy[j + 2]! + ox;
-        pts[q + 3] = xy[j + 3]! + oy;
-        rank[k] = lines.rank;
-        up[k++] = elevated[i]!;
-      }
-  }
-  parts = [];
-  const g = buildGraph({ pts, rank, elevated: up, count }, (x1 - x0) * EXTENT, (y1 - y0) * EXTENT);
-  for (let i = 0; i < g.nodes; i++) {
-    g.x[i]! += x0 * EXTENT;
-    g.y[i]! += y0 * EXTENT;
-  }
-  graph = g;
+  for (const { x, y, lines } of waiting) builder.add(x, y, lines);
+  waiting = [];
+  graph = builder.finish();
+  builder = new GraphBuilder();
 }
 
 /** Closest junction that can reach the rest of the city. */
@@ -163,9 +139,10 @@ async function direct(m: Extract<ToWorker, { t: "direct" }>): Promise<void> {
 self.onmessage = ({ data: m }: MessageEvent<ToWorker>) => {
   if (m.t === "reset") {
     gen = m.gen;
-    parts = [];
+    builder = new GraphBuilder();
+    waiting = [];
     streams = new Map();
-    graph = undefined;
+    graph = null;
     return;
   }
   if (m.gen !== gen) return;

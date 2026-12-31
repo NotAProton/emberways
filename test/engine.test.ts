@@ -1,20 +1,33 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { astar } from "../src/engine/astar.ts";
-import { buildGraph, type Graph } from "../src/engine/graph.ts";
+import { GraphBuilder, type Graph } from "../src/engine/graph.ts";
+import { type Lines } from "../src/shared/roads.ts";
 import { STRIDE, buildTimeline } from "../src/engine/timeline.ts";
 
-function graph(segs: [number, number, number, number, number?][], size = 4096): Graph {
-  return buildGraph(
-    {
-      pts: Int32Array.from(segs.flatMap((s) => s.slice(0, 4) as number[])),
-      rank: new Uint8Array(segs.length).fill(3),
-      elevated: Uint8Array.from(segs, (s) => s[4] ?? 0),
-      count: segs.length,
-    },
-    size,
-    size,
-  );
+type Seg = [number, number, number, number, number?];
+const lines = (segs: Seg[], rank = 3): Lines => ({
+  rank,
+  xy: Uint16Array.from(segs.flatMap((s) => s.slice(0, 4) as number[])),
+  start: Uint32Array.from({ length: segs.length + 1 }, (_, i) => i * 2),
+  elevated: Uint8Array.from(segs, (s) => s[4] ?? 0),
+});
+
+function graph(segs: Seg[]): Graph {
+  const b = new GraphBuilder();
+  b.add(0, 0, lines(segs));
+  return b.finish()!;
+}
+/** Share of street length in the largest connected part. */
+function mainShare(g: Graph): number {
+  let all = 0;
+  let main = 0;
+  for (let n = 0; n < g.nodes; n++)
+    for (let k = g.first[n]!; k < g.first[n + 1]!; k++) {
+      all += g.cost[k]!;
+      if (g.main[n]) main += g.cost[k]!;
+    }
+  return main / all;
 }
 const at = (g: Graph, x: number, y: number) => {
   for (let i = 0; i < g.nodes; i++) if (Math.hypot(g.x[i]! - x, g.y[i]! - y) < 1.5) return i;
@@ -23,27 +36,58 @@ const at = (g: Graph, x: number, y: number) => {
 
 test("streets that cross at grade connect", () => {
   const g = graph([[0, 100, 200, 100], [100, 0, 100, 200]]);
-  assert.equal(g.mainShare, 1);
+  assert.equal(mainShare(g), 1);
   assert.equal(astar(g, at(g, 0, 100), at(g, 100, 0))!.length, 200);
 });
 
 test("a bridge does not connect to the street below it", () => {
   const g = graph([[0, 100, 200, 100, 1], [100, 0, 100, 200]]);
-  assert.equal(g.mainShare, 0.5);
+  assert.equal(mainShare(g), 0.5);
   assert.equal(astar(g, at(g, 0, 100), at(g, 100, 0)), null);
 });
 
 test("a side street ending just short of an avenue joins it", () => {
   const g = graph([[0, 100, 1000, 103], [500, 104, 500, 300]]);
-  assert.equal(g.mainShare, 1);
+  assert.equal(mainShare(g), 1);
   assert.ok(astar(g, at(g, 0, 100), at(g, 500, 300)));
+});
+
+test("streets connect across tiles, whatever order they arrive in", () => {
+  const west: [number, number, Lines] = [3, 5, lines([[4000, 100, 4096, 110], [4000, 300, 4095, 300]])];
+  // The first continues west's street. The second only passes the loose end of the other.
+  const east: [number, number, Lines] = [4, 5, lines([[0, 110, 100, 120], [0, 110, 0, 500]], 0)];
+  for (const parts of [[west, east], [east, west]]) {
+    const b = new GraphBuilder();
+    for (const part of parts) b.add(...part);
+    const g = b.finish()!;
+    assert.equal(mainShare(g), 1);
+    assert.ok(astar(g, at(g, 3 * 4096 + 4000, 5 * 4096 + 300), at(g, 4 * 4096 + 100, 5 * 4096 + 120)));
+  }
+});
+
+test("a city without streets has no graph", () => {
+  assert.equal(new GraphBuilder().finish(), null);
+});
+
+test("streets arriving one at a time are cut where they cross", () => {
+  const n = 200;
+  const b = new GraphBuilder();
+  for (let i = 0; i < n; i++) {
+    const at = 11 + i * 20;
+    b.add(0, 0, lines([[0, at, 4090, at]]));
+    b.add(0, 0, lines([[at, 0, at, 4090]]));
+  }
+  const g = b.finish()!;
+  assert.equal(g.nodes, n * n + n * 4);
+  assert.equal(g.edges, n * (n + 1) * 2);
+  assert.equal(mainShare(g), 1);
 });
 
 /** Random street grid with some blocks missing. */
 function town(n: number, seed: number): Graph {
   let s = seed;
   const rnd = () => ((s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 2 ** 32);
-  const segs: [number, number, number, number][] = [];
+  const segs: Seg[] = [];
   for (let i = 0; i < n; i++)
     for (let j = 0; j < n; j++) {
       const x = 20 + i * 40, y = 20 + j * 40;
