@@ -1,11 +1,14 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { TILE_PATH, centreTiles, tileUrl } from "../shared/geo.ts";
-import { roadsFromMvt } from "../shared/mvt.ts";
 import { ORIGIN, placeBySlug, type Place } from "../shared/places.ts";
 import { ZOOM } from "../shared/roads.ts";
+import tileWasm from "../shared/tile.wasm";
+import { loadTransform } from "../shared/transform.ts";
 
 const TILEJSON = "https://tiles.openfreemap.org/planet";
 const CHICAGO = { name: "Chicago", lat: 41.8781, lon: -87.6298 };
+
+const roadsFromMvt = loadTransform(tileWasm);
 
 let template: { url: string; until: number } | undefined;
 
