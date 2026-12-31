@@ -30,13 +30,7 @@ const FAMOUS: City[] = [
 // Show the words first. Starting WebGL can take a while on a cold GPU process.
 await new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done)));
 
-let renderer: Renderer;
-try {
-  renderer = new Renderer(canvas);
-} catch (error) {
-  status.textContent = "This page draws with WebGL2, which this browser has turned off or does not support.";
-  throw error;
-}
+const renderer = new Renderer(canvas);
 
 // --- compute worker -------------------------------------------------------------
 
@@ -296,7 +290,13 @@ async function share(e: Event): Promise<void> {
 
 type Action = [string, (e: Event) => void];
 
+let unsupported = false;
+
 function say(text: string, buttons: Action[] = []): void {
+  if (unsupported) {
+    text = "This page draws with WebGL2, which this browser has turned off or does not support.";
+    buttons = [];
+  }
   status.textContent = text;
   actions.replaceChildren(
     ...buttons.map(([name, run]) => {
@@ -523,4 +523,14 @@ if (at && at.length >= 2 && at.every(Number.isFinite)) {
   attract = !calm && !thrifty;
   openFinder();
   void open(near ?? FAMOUS[0]!);
+}
+
+// Last, because it can block for a while: the worker and the tiles are already on their way.
+try {
+  renderer.start();
+} catch (error) {
+  unsupported = true;
+  worker.terminate();
+  say("");
+  throw error;
 }

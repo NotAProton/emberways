@@ -65,7 +65,7 @@ const HAZE: [number, number][] = [[2, 0.22], [4, 0.18], [8, 0.17], [16, 0.2], [3
 const LONGEST = 0.75; // seconds a single street can take to burn
 
 export class Renderer {
-  readonly gl: WebGL2RenderingContext;
+  gl!: WebGL2RenderingContext;
   private readonly canvas: HTMLCanvasElement;
   private linking: [string, WebGLProgram][] = [];
   private p: Record<"map" | "fire" | "field" | "soften" | "core" | "gather" | "down" | "up" | "final" | "dot", Program> = {} as never;
@@ -107,7 +107,11 @@ export class Renderer {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const gl = canvas.getContext("webgl2", {
+  }
+
+  /** Creates the WebGL context, which blocks for a while when the GPU process is cold. */
+  start(): void {
+    const gl = this.canvas.getContext("webgl2", {
       alpha: false,
       antialias: false,
       depth: false,
@@ -205,7 +209,7 @@ export class Renderer {
     // Beyond about 2.5K the extra pixels cost far more than they show.
     const budget = Math.sqrt(3_700_000 / (cssW * cssH));
     this.dpr = Math.min(dpr, 2.5, Math.max(budget, 1));
-    this.allocate();
+    if (this.gl) this.allocate();
   }
 
   setScale(scale: number): void {
