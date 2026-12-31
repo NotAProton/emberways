@@ -109,7 +109,7 @@ export const coreFs = `${HEAD}${CAPSULE_FS}
 uniform float uHalf;
 uniform vec4 uColor;
 out vec4 o;
-void main() { o = uColor * smoothstep(uHalf, uHalf * 0.45, dist()); }`;
+void main() { o = uColor * (1.0 - smoothstep(uHalf * 0.45, uHalf, dist())); }`;
 
 export const quadVs = `${HEAD}
 out vec2 vUv;
