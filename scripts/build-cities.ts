@@ -2,11 +2,12 @@
  * Builds the static city search index from GeoNames (CC BY 4.0).
  *
  * The output is a prefix trie of small JSON files in public/c/: the file for a prefix
- * holds every match when there are few, otherwise the most populous ones plus a flag
- * telling the client to ask again with one more letter. Each keystroke therefore costs
- * at most one tiny, cacheable, Worker-free request.
+ * holds every match when there are few, otherwise only the most populous ones. c/index.json
+ * lists the prefixes that branch, so the client goes straight to the right file and each
+ * keystroke costs at most one tiny, cacheable, Worker-free request.
  *
- * File:  [complete: 0 | 1, [name, region, lat, lon, population, matchedAs?][]]
+ * File:  [[name, region, lat, lon, population, aliases?][]
+ *        aliases are separated by |
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -63,7 +64,7 @@ for (const row of rows) {
     entries.push(shown ? { key, city, as: label } : { key, city });
   };
   add(name, false);
-  add(c[2]!, false);
+  add(c[2]!, true);
   // "Paulo" should find São Paulo, "York" New York.
   if (pop > 100_000) {
     const words = fold(name).split(" ");
@@ -72,7 +73,7 @@ for (const row of rows) {
   // Other-language and former names for large places: Bombay, München, 東京.
   if (pop > 400_000) {
     for (const alt of c[3]!.split(",")) {
-      if (alt.length > 24 || /\d/.test(alt) || /^[A-Z]{3,4}$/.test(alt)) continue;
+      if (alt.length > 24 || /\d/.test(alt) ) continue;
       add(alt, true);
     }
   }
@@ -85,22 +86,26 @@ rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
 let files = 0;
 let bytes = 0;
+const branches: string[] = [];
 
 function emit(prefix: string, list: Entry[]): void {
+  // One row per city, carrying every alias that starts with this prefix.
   const best = new Map<City, Entry>();
   for (const e of list) {
     const had = best.get(e.city);
-    if (!had || (had.as && !e.as)) best.set(e.city, e);
+    if (!had) best.set(e.city, { ...e });
+    else if (e.as) had.as = had.as ? `${had.as}|${e.as}` : e.as;
   }
   const unique = [...best.values()];
   const deep = [...prefix].length >= DEPTH;
   const complete = unique.length <= LEAF || deep;
   const kept = complete ? unique.slice(0, LEAF) : unique.slice(0, HEAD);
-  const body = JSON.stringify([complete ? 1 : 0, kept.map((e) => (e.as ? [...e.city, e.as] : e.city))]);
+  const body = JSON.stringify(kept.map((e) => (e.as ? [...e.city, e.as] : e.city)));
   writeFileSync(join(OUT, `${shardName(prefix)}.json`), body);
   files++;
   bytes += body.length;
   if (complete) return;
+  branches.push(prefix);
   const next = new Map<string, Entry[]>();
   for (const e of list) {
     const chars = [...e.key];
@@ -121,5 +126,7 @@ for (const e of entries) {
   else roots.set(p, [e]);
 }
 for (const [p, l] of roots) emit(p, l);
+// Tells the client how deep to go, so any query costs a single request.
+writeFileSync(join(OUT, "index.json"), JSON.stringify(branches.sort().join(",")));
 console.log(`${entries.length} names, ${files} files, ${(bytes / 1e6).toFixed(1)} MB`);
 if (files > 15_000) throw new Error("Too many files for the Workers static asset limit");
