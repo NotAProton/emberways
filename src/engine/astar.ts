@@ -74,14 +74,14 @@ export function astar(g: Graph, start: number, goal: number): Search | null {
   pos[start] = 0;
   size = 1;
   while (size) {
-    const n = heap[0]!;
+    const n: number = heap[0]!;
     const last = heap[--size]!;
     pos[n] = -2;
     order[settled++] = n;
     if (n === goal) break;
     if (size) down(last);
     const d = dist[n]!;
-    for (let k = first[n]!; k < first[n + 1]!; k++) {
+    for (let k: number = first[n]!; k < first[n + 1]!; k++) {
       const m = to[k]!;
       const at = pos[m]!;
       if (at === -2) continue;
