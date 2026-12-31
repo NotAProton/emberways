@@ -8,6 +8,8 @@ import { loadTransform } from "../shared/transform.ts";
 const TILEJSON = "https://tiles.openfreemap.org/planet";
 const CHICAGO = { name: "Chicago", lat: 41.8781, lon: -87.6298 };
 
+const SITE = new URL(ORIGIN);
+
 const roadsFromMvt = loadTransform(tileWasm);
 
 let template: { url: string; until: number } | undefined;
@@ -115,6 +117,10 @@ function describeRoute(rewriter: HTMLRewriter, url: URL): void {
 export default {
   async fetch(request, env, ctx): Promise<Response> {
     const url = new URL(request.url);
+    if (url.protocol === "http:" && url.host === SITE.host) {
+      url.protocol = "https:";
+      return Response.redirect(url.href, 301);
+    }
     if (url.pathname.startsWith(TILE_PATH)) return ctx.exports.Tiles.fetch(request);
     const slug = /^\/in\/([a-z-]+)$/.exec(url.pathname)?.[1];
     const city = slug ? placeBySlug.get(slug) : undefined;
