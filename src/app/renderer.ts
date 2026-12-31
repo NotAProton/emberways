@@ -125,24 +125,8 @@ export class Renderer {
     // Without float targets, 10-bit colour still avoids visible banding.
     this.deep = !!gl.getExtension("EXT_color_buffer_float") || !!gl.getExtension("EXT_color_buffer_half_float");
     this.parallel = !!gl.getExtension("KHR_parallel_shader_compile");
-    // Start every compile before waiting on any, so drivers can run them in parallel.
-    const src = {
-      map: [S.mapVs, S.mapFs], fire: [S.fireVs, S.fireFs], field: [S.fieldVs, S.fieldFs],
-      soften: [S.quadVs, S.softenFs], core: [S.fieldVs, S.coreFs], gather: [S.quadVs, S.gatherFs], down: [S.quadVs, S.downFs],
-      up: [S.quadVs, S.upFs], final: [S.quadVs, S.finalFs], dot: [S.dotVs, S.dotFs],
-    } as const;
     this.ready = false;
-    this.linking = Object.entries(src).map(([name, [vs, fs]]) => {
-      const id = gl.createProgram();
-      for (const [type, text] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]] as const) {
-        const sh = gl.createShader(type)!;
-        gl.shaderSource(sh, text);
-        gl.compileShader(sh);
-        gl.attachShader(id, sh);
-      }
-      gl.linkProgram(id);
-      return [name, id];
-    });
+    this.linking = [];
 
     gl.disable(gl.DITHER);
     this.empty = gl.createVertexArray();
@@ -166,6 +150,31 @@ export class Renderer {
     this.blur = [];
     this.map = this.cold = this.live = this.near = this.field = undefined!;
     if (this.cssW > 1) this.allocate();
+  }
+
+  /**
+   * Queues every program. Comes after anything that waits for the GPU process, such as
+   * creating targets, because that would otherwise wait for the compiler too.
+   */
+  private compile(): void {
+    const { gl } = this;
+    // Start every compile before waiting on any, so drivers can run them in parallel.
+    const src = {
+      map: [S.mapVs, S.mapFs], fire: [S.fireVs, S.fireFs], field: [S.fieldVs, S.fieldFs],
+      soften: [S.quadVs, S.softenFs], core: [S.fieldVs, S.coreFs], gather: [S.quadVs, S.gatherFs], down: [S.quadVs, S.downFs],
+      up: [S.quadVs, S.upFs], final: [S.quadVs, S.finalFs], dot: [S.dotVs, S.dotFs],
+    } as const;
+    this.linking = Object.entries(src).map(([name, [vs, fs]]) => {
+      const id = gl.createProgram();
+      for (const [type, text] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]] as const) {
+        const sh = gl.createShader(type)!;
+        gl.shaderSource(sh, text);
+        gl.compileShader(sh);
+        gl.attachShader(id, sh);
+      }
+      gl.linkProgram(id);
+      return [name, id];
+    });
   }
 
   /** Collects finished programs without ever stalling the page on the compiler. */
@@ -260,6 +269,7 @@ export class Renderer {
         this.gl.deleteFramebuffer(t.fb);
       }
     this.look(this.cam);
+    if (!this.linking.length) this.compile();
   }
 
   /** Moves the camera. Cached layers are redrawn on the next frame. */
