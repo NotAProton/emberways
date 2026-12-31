@@ -10,7 +10,7 @@ const post = (m: FromWorker, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: FromWorker, t: Transferable[]): void }).postMessage(m, transfer);
 
 let gen = -1;
-let builder = new GraphBuilder();
+let builder: GraphBuilder | undefined;
 let waiting: { x: number; y: number; lines: Lines }[] = [];
 let streams = new Map<number, TileStream>();
 let graph: Graph | null = null;
@@ -35,15 +35,16 @@ function accept(x: number, y: number, lines: Lines): void {
 const turn = new MessageChannel();
 turn.port1.onmessage = () => {
   const part = waiting.shift();
-  if (part) builder.add(part.x, part.y, part.lines);
+  if (part) (builder ??= new GraphBuilder()).add(part.x, part.y, part.lines);
   if (waiting.length) turn.port2.postMessage(0);
 };
 
 function build(): void {
+  builder ??= new GraphBuilder();
   for (const { x, y, lines } of waiting) builder.add(x, y, lines);
   waiting = [];
   graph = builder.finish();
-  builder = new GraphBuilder();
+  builder = undefined;
 }
 
 /** Closest junction that can reach the rest of the city. */
@@ -147,7 +148,7 @@ async function direct(m: Extract<ToWorker, { t: "direct" }>): Promise<void> {
 self.onmessage = ({ data: m }: MessageEvent<ToWorker>) => {
   if (m.t === "reset") {
     gen = m.gen;
-    builder = new GraphBuilder();
+    builder = undefined;
     waiting = [];
     streams = new Map();
     graph = null;

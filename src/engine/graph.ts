@@ -36,8 +36,7 @@ const CELL = 5; // 32 units, about 60 m
 const WIDE = 7;
 const SIDE = 1 << WIDE; // cells per side of a tile
 const SNAP = 3.2; // units
-/** A segment is listed in every cell within this distance, so loose ends find it. */
-const PAD = 4;
+const SLACK = 0.01; // covers rounding when a segment only just reaches a cell
 const LAST = WORLD * SIDE - 1;
 
 type Typed = Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer> | Int32Array<ArrayBuffer> | Uint16Array<ArrayBuffer> | Uint8Array<ArrayBuffer>;
@@ -51,36 +50,37 @@ function room<T extends Typed>(old: T, n: number): T {
 }
 
 export class GraphBuilder {
-  // Nodes, found by coordinate through an open-addressing hash table.
+  // Arrays start large enough for most cities. Pages never written to cost nothing.
+  // Nodes, found by coordinate through an open-addressing hash table of node + 1.
   private nodes = 0;
-  private nx = new Float32Array(1 << 15);
-  private ny = new Float32Array(1 << 15);
+  private nx = new Float32Array(1 << 18);
+  private ny = new Float32Array(1 << 18);
   /** The segment ending at each node, plus one, or -1 when several do. */
-  private owner = new Int32Array(1 << 15);
+  private owner = new Int32Array(1 << 18);
   /** Union-find forest: nodes with the same root are connected. */
-  private root = new Uint32Array(1 << 15);
-  private bits = 16;
-  private table = new Int32Array(1 << 16).fill(-1);
+  private root = new Uint32Array(1 << 18);
+  private bits = 19;
+  private table = new Uint32Array(1 << 19);
 
   // Segments: ax, ay, bx, by in world units, and their end nodes.
   private count = 0;
-  private pts = new Float32Array(1 << 17);
-  private a = new Uint32Array(1 << 15);
-  private b = new Uint32Array(1 << 15);
-  private rank = new Uint8Array(1 << 15);
-  private elevated = new Uint8Array(1 << 15);
+  private pts = new Float32Array(1 << 20);
+  private a = new Uint32Array(1 << 18);
+  private b = new Uint32Array(1 << 18);
+  private rank = new Uint8Array(1 << 18);
+  private elevated = new Uint8Array(1 << 18);
 
   // One linked list of segments per cell. Entry 0 ends a list.
   private readonly tiles: (Uint32Array<ArrayBuffer> | undefined)[] = [];
   private items = 1;
-  private item = new Uint32Array(1 << 16);
-  private next = new Uint32Array(1 << 16);
+  private item = new Uint32Array(1 << 19);
+  private next = new Uint32Array(1 << 19);
 
   // Split points as parallel lists, sorted per segment at the end.
   private cuts = 0;
-  private cutSeg = new Uint32Array(1 << 14);
-  private cutT = new Float32Array(1 << 14);
-  private cutNode = new Uint32Array(1 << 14);
+  private cutSeg = new Uint32Array(1 << 17);
+  private cutT = new Float32Array(1 << 17);
+  private cutNode = new Uint32Array(1 << 17);
 
   /** Adds lines from the tile at world position (tx, ty). */
   add(tx: number, ty: number, { rank, xy, start, elevated }: Lines): void {
@@ -126,12 +126,12 @@ export class GraphBuilder {
     this.growNodes(n);
     while (1 << this.bits < n * 2) {
       this.bits++;
-      this.table = new Int32Array(1 << this.bits).fill(-1);
+      this.table = new Uint32Array(1 << this.bits);
       const mask = (1 << this.bits) - 1;
       for (let i = 0; i < this.nodes; i++) {
         let h = this.hash(this.nx[i]!, this.ny[i]!);
-        while (this.table[h]! >= 0) h = (h + 1) & mask;
-        this.table[h] = i;
+        while (this.table[h]) h = (h + 1) & mask;
+        this.table[h] = i + 1;
       }
     }
     const s = this.count + points;
@@ -158,12 +158,12 @@ export class GraphBuilder {
     const mask = table.length - 1;
     let h = this.hash(x, y);
     for (;;) {
-      const n = table[h]!;
+      const n = table[h]! - 1;
       if (n < 0) {
         nx[this.nodes] = x;
         ny[this.nodes] = y;
         this.root[this.nodes] = this.nodes;
-        return (table[h] = this.nodes++);
+        return (table[h] = ++this.nodes) - 1;
       }
       if (nx[n] === x && ny[n] === y) return n;
       h = (h + 1) & mask;
@@ -174,8 +174,8 @@ export class GraphBuilder {
   private place(s: number, ax: number, ay: number, bx: number, by: number, up: number): void {
     const loX = ax < bx ? ax : bx, hiX = ax < bx ? bx : ax;
     const loY = ay < by ? ay : by, hiY = ay < by ? by : ay;
-    const x0 = Math.max(0, (loX - PAD) >> CELL), x1 = Math.min(LAST, (hiX + PAD) >> CELL);
-    const y0 = Math.max(0, (loY - PAD) >> CELL), y1 = Math.min(LAST, (hiY + PAD) >> CELL);
+    const x0 = loX >> CELL, x1 = Math.min(LAST, hiX >> CELL);
+    const y0 = loY >> CELL, y1 = Math.min(LAST, hiY >> CELL);
     if (x0 === x1 || y0 === y1) {
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) this.visit(s, x, y, up);
       return;
@@ -183,16 +183,10 @@ export class GraphBuilder {
     // Long diagonals: visit only the columns the segment covers in each row.
     const dx = bx - ax, dy = by - ay;
     for (let y = y0; y <= y1; y++) {
-      const top = (y << CELL) - PAD, bottom = ((y + 1) << CELL) + PAD;
-      let t0 = 0, t1 = 1;
-      if (dy !== 0) {
-        const a = (top - ay) / dy, b = (bottom - ay) / dy;
-        t0 = Math.max(0, Math.min(a, b));
-        t1 = Math.min(1, Math.max(a, b));
-      }
-      const u = ax + dx * t0, v = ax + dx * t1;
-      const c0 = Math.max(x0, (Math.min(u, v) - PAD) >> CELL);
-      const c1 = Math.min(x1, (Math.max(u, v) + PAD) >> CELL);
+      const a = ((y << CELL) - ay) / dy, b = (((y + 1) << CELL) - ay) / dy;
+      const u = ax + dx * Math.max(0, Math.min(a, b)), v = ax + dx * Math.min(1, Math.max(a, b));
+      const c0 = Math.max(x0, (Math.min(u, v) - SLACK) >> CELL);
+      const c1 = Math.min(x1, (Math.max(u, v) + SLACK) >> CELL);
       for (let x = c0; x <= c1; x++) this.visit(s, x, y, up);
     }
   }
@@ -341,32 +335,39 @@ export class GraphBuilder {
     return main;
   }
 
+  /** First list entry of a cell. */
+  private head(cx: number, cy: number): number {
+    const heads = this.tiles[(cy >> WIDE) * WORLD + (cx >> WIDE)];
+    return heads ? heads[((cy & (SIDE - 1)) << WIDE) | (cx & (SIDE - 1))]! : 0;
+  }
+
   /** Attaches a dead end to the closest street nearby, if there is one. */
   private loose(seg: number, n: number, joins: number[]): void {
     const { pts, item, next } = this;
     const x = this.nx[n]!, y = this.ny[n]!;
-    const cx = Math.min(LAST, x >> CELL), cy = Math.min(LAST, y >> CELL);
-    const heads = this.tiles[(cy >> WIDE) * WORLD + (cx >> WIDE)];
-    if (!heads) return;
+    const x0 = Math.max(0, x - SNAP) >> CELL, x1 = Math.min(LAST, (x + SNAP) >> CELL);
+    const y0 = Math.max(0, y - SNAP) >> CELL, y1 = Math.min(LAST, (y + SNAP) >> CELL);
     let best = SNAP * SNAP;
     let hit = -1;
     let at = 0;
-    for (let i = heads[((cy & (SIDE - 1)) << WIDE) | (cx & (SIDE - 1))]!; i; i = next[i]!) {
-      const s = item[i]!;
-      if (s === seg) continue;
-      const p = s * 4;
-      const ux = pts[p]!, uy = pts[p + 1]!;
-      const sx = pts[p + 2]! - ux, sy = pts[p + 3]! - uy;
-      let t = ((x - ux) * sx + (y - uy) * sy) / (sx * sx + sy * sy);
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ex = ux + sx * t - x, ey = uy + sy * t - y;
-      const d = ex * ex + ey * ey;
-      if (d < best) {
-        best = d;
-        hit = s;
-        at = t;
-      }
-    }
+    for (let cy = y0; cy <= y1; cy++)
+      for (let cx = x0; cx <= x1; cx++)
+        for (let i = this.head(cx, cy); i; i = next[i]!) {
+          const s = item[i]!;
+          if (s === seg) continue;
+          const p = s * 4;
+          const ux = pts[p]!, uy = pts[p + 1]!;
+          const sx = pts[p + 2]! - ux, sy = pts[p + 3]! - uy;
+          let t = ((x - ux) * sx + (y - uy) * sy) / (sx * sx + sy * sy);
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+          const ex = ux + sx * t - x, ey = uy + sy * t - y;
+          const d = ex * ex + ey * ey;
+          if (d < best) {
+            best = d;
+            hit = s;
+            at = t;
+          }
+        }
     if (hit < 0) return;
     if (at <= 0) joins.push(n, this.a[hit]!);
     else if (at >= 1) joins.push(n, this.b[hit]!);
