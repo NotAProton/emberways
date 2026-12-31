@@ -1,6 +1,7 @@
 {
 	"name": "emberways",
 	"private": true,
+	"license": "Unlicense",
 	"type": "module",
 	"engines": { "node": ">=24" },
 	"scripts": {
