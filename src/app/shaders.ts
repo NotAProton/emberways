@@ -186,7 +186,7 @@ void main() {
     float e = 1.0 - texture(uField, vUv).r;
     float d = e * e * uRadius;
     vec3 g = glow(d);
-    c += g * uEmber * (0.8 * exp(-d / 7.0) + 0.34 * exp(-d / 34.0)) * vec3(1.0, 0.78, 0.45) * (1.0 - c);
+    c += g * uEmber * (0.8 * exp(-d / 7.0) + 0.34 * exp(-d / 34.0)) * vec3(1.0, 0.78, 0.45) * (1.0 - smoothstep(90.0, 150.0, d)) * (1.0 - c);
     c = mix(c, g, uReveal);
   }
   // Dither: these are very dark gradients on 8-bit displays.

@@ -55,7 +55,8 @@ const ROAD: [number, number, number, number, number][] = [
 ];
 const FADE_IN = 700; // ms for newly arrived streets
 const SETTLED = 6; // seconds of cooling after which a street stops changing
-const GLOW = 600; // reference pixels
+const GLOW = 600; // reach of the reveal glow in reference pixels
+const HALO = 150; // reach of the halo that stays on the route afterwards
 /**
  * Glow strength by blur size in CSS pixels, fitted to the falloff measured in the
  * reference: a tight halo plus a haze that still tints the ground 150 px away.
@@ -93,6 +94,7 @@ export class Renderer {
   private camPx: [number, number, number] = [0, 0, 1];
   private mapStale = true;
   private fieldStale = true;
+  private reach = GLOW;
   private cssW = 1;
   private cssH = 1;
   private dpr = 1;
@@ -479,7 +481,7 @@ export class Renderer {
     const s = this.field.w / this.map.w;
     const [ox, oy, k] = this.camPx;
     gl.uniform3f(p.u.uCam!, ox * s, oy * s, k * s);
-    gl.uniform1f(p.u.uHalf!, GLOW * this.px * s);
+    gl.uniform1f(p.u.uHalf!, this.reach * this.px * s);
     gl.bindVertexArray(this.thinVao);
     gl.enable(gl.BLEND);
     gl.blendEquation(gl.MAX);
@@ -489,7 +491,7 @@ export class Renderer {
     this.use(q, this.field);
     this.bind(q, "uA", 0, this.near);
     gl.uniform2f(q.u.uTexel!, 1 / this.near.w, 1 / this.near.h);
-    gl.uniform1f(q.u.uHalf!, GLOW * this.px * s);
+    gl.uniform1f(q.u.uHalf!, this.reach * this.px * s);
     gl.bindVertexArray(this.empty);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 3);
   }
@@ -508,7 +510,11 @@ export class Renderer {
     const fire = this.route !== null && f.burn >= 0;
     if (fire) this.drawFire(f.burn);
     const trail = this.route !== null && f.reveal + f.ember > 0;
-    if (trail && this.fieldStale) this.drawField();
+    // Panning redraws the field, so only pay for the wide glow while it can be seen.
+    if (trail && (this.fieldStale || (f.reveal > 0 && this.reach < GLOW))) {
+      this.reach = f.reveal > 0 ? GLOW : HALO;
+      this.drawField();
+    }
 
     const p = this.p.final;
     this.use(p, null);
@@ -520,7 +526,7 @@ export class Renderer {
     gl.uniform1f(p.u.uFire!, fire ? 1 : 0);
     gl.uniform1f(p.u.uReveal!, trail ? f.reveal : 0);
     gl.uniform1f(p.u.uEmber!, trail ? f.ember : 0);
-    gl.uniform1f(p.u.uRadius!, GLOW);
+    gl.uniform1f(p.u.uRadius!, this.reach);
     gl.uniform1f(p.u.uFade!, f.fade);
     gl.bindVertexArray(this.empty);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 3);
