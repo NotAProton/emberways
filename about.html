@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Emberways works: A* on real city streets</title>
+<meta name="description" content="How Emberways turns map tiles into a street network, runs A* over it in your browser and draws the search as fire. Credits, data sources and licence.">
+<link rel="canonical" href="%ORIGIN%/about">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Emberways">
+<meta property="og:title" content="How Emberways works: A* on real city streets">
+<meta property="og:description" content="Turning map tiles into a street network, searching it in the browser and drawing the search as fire.">
+<meta property="og:url" content="%ORIGIN%/about">
+<meta property="og:image" content="%ORIGIN%/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#12030c">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.png">
+<style>
+@font-face { font-family: "Roboto Condensed"; src: url("/rc.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+* { box-sizing: border-box; margin: 0; }
+body { background: #12030c; color: #d2ad8c; font: 17px/1.6 system-ui, sans-serif; padding: 40px max(23px, 6vw) 80px; }
+main { max-width: 66ch; }
+h1, h2 { font: 500 1em/1.15 "Roboto Condensed", "Arial Narrow", system-ui, sans-serif; color: #f2bb0f; text-wrap: balance; }
+h1 { font-size: clamp(32px, 5vw, 46px); margin: 28px 0 16px; }
+h2 { font-size: 26px; margin: 44px 0 10px; }
+p + p, ul { margin-top: 12px; }
+ul { padding-left: 20px; }
+li + li { margin-top: 6px; }
+a { color: #ffe88a; text-underline-offset: 4px; }
+:focus-visible { outline: 2px solid #ffe88a; outline-offset: 4px; }
+.cities { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.cities li { margin: 0; }
+</style>
+</head>
+<body>
+<main>
+<p><a href="/">Back to the map</a></p>
+<h1>How Emberways works</h1>
+<p>You pick two points in a city. A* looks for the shortest way between them along the streets, and every street it tries catches fire at the moment it was tried. The purple flash at the end is everything it searched. The bright line is the answer.</p>
+
+<h2>What A* is doing</h2>
+<p>A* keeps a list of junctions it could try next. It always takes the one with the lowest total of two numbers: the street distance walked so far, and the straight-line distance still to go. The second number is a guess that can never be too high, so the first time A* reaches the goal, the route is the shortest one.</p>
+<p>That guess is why the fire leans towards the destination instead of spreading in a circle. When a river or railway blocks the direct way, it spreads sideways until it finds a crossing.</p>
+<p>The order is exact, but the speed is not. The search itself takes a few hundredths of a second, so the replay is slowed down to between 4 and 18 seconds.</p>
+
+<h2>Where the streets come from</h2>
+<p>Map tiles are made for drawing, so they hold lines and no junctions. Emberways rebuilds the junctions in your browser. It joins lines that share a point, splits streets where they cross at ground level, closes tiny gaps at tile edges, and keeps bridges and tunnels apart from the roads they pass.</p>
+<p>In the six cities used for testing, over 99% of street length ended up in one connected network.</p>
+
+<h2>What it is not</h2>
+<p>This is not a navigation app. It measures distance only, and ignores one-way streets, turn restrictions, speed limits and traffic. Very small lanes may be missing, because the tiles leave some out.</p>
+
+<h2>Credits</h2>
+<p>The look comes from <a href="https://www.youtube.com/watch?v=CgW0HPHqFE8">A* Pathfinding Algorithm Visualization on a Real Map</a>, a 2023 video by <a href="https://www.youtube.com/channel/UCT8dDpDEM80YvcNiZqdbvPg">ones and zeros</a>. They rendered Chicago and Rome with Python, OSMnx and Blender. Emberways recreates that style live, for any city. It contains no footage or code from the video, and its author is not involved with this site.</p>
+<p>Others have put pathfinding or whole street networks on real maps too, and they are worth a visit:</p>
+<ul>
+<li><a href="https://honzaap.github.io/Pathfinding/">Map Pathfinding Visualizer</a> by honzaap compares A*, Dijkstra, greedy and bidirectional search.</li>
+<li><a href="https://anvaka.github.io/city-roads/">city-roads</a> by anvaka draws every road in a city.</li>
+<li><a href="https://routs.dev/">ROUTS</a> races algorithms against each other and simulates traffic.</li>
+</ul>
+
+<h2>Licence and data</h2>
+<p>The code is in the public domain under the <a href="https://unlicense.org/">Unlicense</a>. Take it, change it, sell it, no credit needed. The <a href="https://github.com/NotAProton/emberways">source is on GitHub</a>.</p>
+<p>That covers the code only. These parts belong to other people and keep their own terms:</p>
+<ul>
+<li>Streets © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, under the ODbL, served by <a href="https://openfreemap.org">OpenFreeMap</a> in the <a href="https://www.openmaptiles.org/">OpenMapTiles</a> schema.</li>
+<li>City names from <a href="https://www.geonames.org">GeoNames</a>, under CC BY 4.0.</li>
+<li>Roboto Condensed, under the <a href="/rc.LICENSE.txt">SIL Open Font License</a>.</li>
+</ul>
+
+<h2>Cities to try</h2>
+<p>Search covers nearly every town with 500 people or more. These open directly:</p>
+<ul class="cities">
+<!-- cities -->
+</ul>
+</main>
+</body>
+</html>

@@ -3,11 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Emberways</title>
-<meta name="description" content="Search your city, pick two points, and watch A* burn through every street between them.">
+<title>Emberways: watch A* pathfinding search any city's streets</title>
+<meta name="description" content="An A* pathfinding visualizer on real maps. Search any city, click two points, and watch the algorithm burn through its actual streets to the shortest path.">
+<link rel="canonical" href="%ORIGIN%/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Emberways">
+<meta property="og:title" content="Watch A* pathfinding search any city's streets">
+<meta property="og:description" content="Search any city, click two points, and watch the algorithm burn through its actual streets to the shortest path.">
+<meta property="og:url" content="%ORIGIN%/">
+<meta property="og:image" content="%ORIGIN%/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="City streets glowing yellow where the search has spread, on a near-black map">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#12030c">
 <meta name="color-scheme" content="dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2312030c'/%3E%3Cpath d='M23 7v8l-6 6-9 4' fill='none' stroke='%23ffe521' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.png">
 <link rel="preload" href="/rc.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/src/app/style.css">
 </head>
@@ -29,8 +41,11 @@
   <div id="talk"><p id="status" role="status"></p><div id="actions"></div></div>
   <button id="city" type="button" aria-label="Change city"></button>
 </div>
-<footer>© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="https://www.openmaptiles.org/">OpenMapTiles</a>, <a href="https://openfreemap.org">OpenFreeMap</a>, <a href="https://www.geonames.org">GeoNames</a></footer>
+<footer><a href="/about">How it works and credits</a><br>© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="https://www.openmaptiles.org/">OpenMapTiles</a>, <a href="https://openfreemap.org">OpenFreeMap</a>, <a href="https://www.geonames.org">GeoNames</a></footer>
 
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebApplication","name":"Emberways","url":"%ORIGIN%/","description":"An A* pathfinding visualizer that runs on the real streets of any city.","image":"%ORIGIN%/og.jpg","applicationCategory":"EducationalApplication","operatingSystem":"Any","browserRequirements":"WebGL2","isAccessibleForFree":true,"license":"https://unlicense.org/","isBasedOn":"https://www.youtube.com/watch?v=CgW0HPHqFE8"}
+</script>
 <script type="application/json" id="here"></script>
 <script type="module" src="/src/app/main.ts"></script>
 </body>
