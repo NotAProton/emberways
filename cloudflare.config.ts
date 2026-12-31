@@ -6,9 +6,12 @@ export default defineConfig({
 		name: "emberways",
 		compatibilityDate: "2026-12-01",
 		entrypoint,
+		// Keep in step with ORIGIN in src/shared/places.ts. Having a domain also turns off
+		// the workers.dev address, so there is only one copy of the site to index.
+		domains: ["emberways.sarasw.at"],
 		assets: {
 			// Only the page itself runs the Worker first (it injects the visitor's city).
-			// Fonts and the search index are plain static assets.
+			// City pages reach it because no asset matches. The rest are static assets.
 			runWorkerFirst: ["/"],
 		},
 		cache: {
