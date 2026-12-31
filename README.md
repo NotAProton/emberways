@@ -2,6 +2,10 @@
 
 Search a city, pick two points, and watch A* burn through its streets until it finds the shortest way between them.
 
+![Paris at night, with the streets A* has searched glowing yellow](public/og.jpg)
+
+The look comes from [A* Pathfinding Algorithm Visualization on a Real Map](https://www.youtube.com/watch?v=CgW0HPHqFE8), a 2023 video by [ones and zeros](https://www.youtube.com/channel/UCT8dDpDEM80YvcNiZqdbvPg), made with Python, OSMnx and Blender. Emberways recreates that style live in the browser for any city. No footage or code from the video is used.
+
 ```sh
 pnpm install
 pnpm dev        # http://localhost:5173
@@ -39,6 +43,24 @@ Add `?bench` to the address to log frame times after each burn.
 
 Bump the version in `TILE_PATH` (`src/shared/geo.ts`). Cached tiles outlive deploys, so the URL has to change.
 
-## Data
+### Pages for search engines
 
-Roads © OpenStreetMap contributors, via OpenFreeMap and OpenMapTiles. City names from GeoNames (CC BY 4.0). Roboto Condensed under the SIL Open Font License.
+The site's address lives in `src/shared/places.ts` and, for the deployment, in `cloudflare.config.ts`. The same file lists the cities that get a page at `/in/<name>`; the build writes them into the sitemap and the about page. `test/places.test.ts` checks the list.
+
+## Limits
+
+Emberways measures distance only. It ignores one-way streets, turn restrictions, speed limits and traffic, and the tiles leave out some very small lanes. Do not navigate with it.
+
+## Similar projects
+
+- [Map Pathfinding Visualizer](https://github.com/honzaap/Pathfinding) compares four algorithms on real maps.
+- [city-roads](https://github.com/anvaka/city-roads) draws every road in a city.
+- [ROUTS](https://routs.dev/) races algorithms and simulates traffic.
+
+## Licence
+
+The code is in the public domain under the [Unlicense](UNLICENSE). That does not cover the parts that belong to others:
+
+- Roads © OpenStreetMap contributors (ODbL), via OpenFreeMap and OpenMapTiles
+- City names from GeoNames (CC BY 4.0)
+- Roboto Condensed (`public/rc.woff2`), under the [SIL Open Font License](public/rc.LICENSE.txt)
