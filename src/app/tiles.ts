@@ -42,7 +42,7 @@ export class TileLoader {
   }
 
   private async one(gen: number, t: TileRef, index: number, signal: AbortSignal): Promise<boolean> {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       let sent = false;
       try {
         const res = await fetch(tileUrl(t.tx, t.ty), { signal, priority: index < 4 ? "high" : "auto" });
