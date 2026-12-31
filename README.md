@@ -7,10 +7,10 @@ pnpm install
 pnpm dev        # http://localhost:5173
 pnpm test
 pnpm typecheck
-pnpm deploy     # builds and publishes to Cloudflare Workers
+pnpm run deploy # builds and publishes to Cloudflare Workers
 ```
 
-The first `dev` or `build` downloads GeoNames and generates the search index in `public/c/` (needs `unzip`). Run `pnpm cities` to refresh it.
+The first `dev` or `build` downloads GeoNames and generates the search index in `public/c/` (needs `unzip`). Run `pnpm cities` to refresh it, then restart `pnpm dev`.
 
 ## How it works
 
@@ -31,7 +31,7 @@ If the tile endpoint fails, the browser reads OpenFreeMap directly and builds th
 - Streets that finished cooling are drawn once into a texture. Only the moving rim is redrawn.
 - The unexplored map is also a texture, redrawn only when the camera moves.
 - Nothing is drawn when nothing changes.
-- If the GPU still cannot keep up, resolution drops a step.
+- If the GPU still cannot keep up, resolution drops a step, and returns if that did not help.
 
 Add `?bench` to the address to log frame times after each burn.
 
