@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Emberways</title>
+<meta name="description" content="Search your city, pick two points, and watch A* burn through every street between them.">
+<meta name="theme-color" content="#12030c">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2312030c'/%3E%3Cpath d='M23 7v8l-6 6-9 4' fill='none' stroke='%23ffe521' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preload" href="/rc.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/src/app/style.css">
+</head>
+<body>
+<canvas id="map" aria-label="Street map. Click two places to search for a route between them."></canvas>
+
+<main id="finder">
+  <h1>Search your city, then pick two points</h1>
+  <p>Fire spreads through the streets until it finds the shortest way between them.</p>
+  <div class="field">
+    <input id="q" type="text" placeholder="City or town" aria-label="City or town" role="combobox" aria-expanded="false" aria-controls="results" aria-autocomplete="list" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="search">
+    <button id="close" type="button">Use this map</button>
+  </div>
+  <ul id="results" role="listbox" aria-label="Cities"></ul>
+  <p id="note" role="status"></p>
+</main>
+
+<div id="dock">
+  <div id="talk"><p id="status" role="status"></p><div id="actions"></div></div>
+  <button id="city" type="button" aria-label="Change city"></button>
+</div>
+<footer>© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="https://www.openmaptiles.org/">OpenMapTiles</a>, <a href="https://openfreemap.org">OpenFreeMap</a>, <a href="https://www.geonames.org">GeoNames</a></footer>
+
+<script type="application/json" id="here"></script>
+<script type="module" src="/src/app/main.ts"></script>
+</body>
+</html>
