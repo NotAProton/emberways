@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
 
@@ -30,6 +32,11 @@ function inlineEntry(): Plugin {
       page.source = html;
     },
   };
+}
+
+// The search index is generated, not committed. Make sure a fresh clone has one.
+if (!existsSync(new URL("./public/c/index.json", import.meta.url))) {
+  execFileSync(process.execPath, ["scripts/build-cities.ts"], { cwd: import.meta.dirname, stdio: "inherit" });
 }
 
 export default defineConfig({

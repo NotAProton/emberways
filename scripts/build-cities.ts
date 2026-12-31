@@ -21,8 +21,6 @@ const LEAF = 220; // most entries in a file that claims to be complete
 const HEAD = 30; // entries kept when a prefix has more matches than that
 const DEPTH = 5;
 
-if (process.argv.includes("--if-missing") && existsSync(join(OUT, "a.json"))) process.exit(0);
-
 const src = process.env.GEONAMES_DIR ?? mkdtempSync(join(tmpdir(), "geonames-"));
 await Promise.all(
   ["cities500.zip", "admin1CodesASCII.txt", "countryInfo.txt"].map(async (f) => {
