@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { astar } from "../src/engine/astar.ts";
 import { GraphBuilder, type Graph } from "../src/engine/graph.ts";
 import { type Lines } from "../src/shared/roads.ts";
 import { STRIDE, buildTimeline } from "../src/engine/timeline.ts";
+
+const code = new WebAssembly.Module(readFileSync(new URL("../src/engine/graph.wasm", import.meta.url)));
 
 type Seg = [number, number, number, number, number?];
 const lines = (segs: Seg[], rank = 3): Lines => ({
@@ -14,7 +17,7 @@ const lines = (segs: Seg[], rank = 3): Lines => ({
 });
 
 function graph(segs: Seg[]): Graph {
-  const b = new GraphBuilder();
+  const b = new GraphBuilder(code, 1);
   b.add(0, 0, lines(segs));
   return b.finish()!;
 }
@@ -57,7 +60,7 @@ test("streets connect across tiles, whatever order they arrive in", () => {
   // The first continues west's street. The second only passes the loose end of the other.
   const east: [number, number, Lines] = [4, 5, lines([[0, 110, 100, 120], [0, 110, 0, 500]], 0)];
   for (const parts of [[west, east], [east, west]]) {
-    const b = new GraphBuilder();
+    const b = new GraphBuilder(code, 1);
     for (const part of parts) b.add(...part);
     const g = b.finish()!;
     assert.equal(mainShare(g), 1);
@@ -65,13 +68,36 @@ test("streets connect across tiles, whatever order they arrive in", () => {
   }
 });
 
+test("a builder can be used for another city", () => {
+  const b = new GraphBuilder(code, 2);
+  b.add(7, 7, lines([[0, 100, 200, 100], [100, 0, 100, 200], [50, 97, 50, 40]]));
+  assert.ok(b.finish()!.edges > 4);
+  b.reset();
+  assert.equal(b.finish(), null);
+  b.reset();
+  b.add(7, 7, lines([[100, 0, 100, 200]]));
+  b.add(2, 3, lines([[0, 100, 200, 100], [100, 0, 100, 200]]));
+  const g = b.finish()!;
+  assert.deepEqual([g.nodes, g.edges, g.first[g.nodes]], [7, 5, 10]);
+  assert.deepEqual([...g.main].filter(Boolean).length, 5);
+});
+
+test("streets beyond the builder's limits are left out", () => {
+  const b = new GraphBuilder(code, 1);
+  const zigzag = lines(Array.from({ length: 12_000 }, (_, i) => [i % 4096, (i >> 12) * 9, (i % 4096) + 1, (i >> 12) * 9 + 5]));
+  for (let i = 0; i < 4; i++) b.add(i, 0, zigzag);
+  const g = b.finish()!;
+  assert.ok(g.edges >= 24_000);
+  assert.ok(g.x.every((x) => x <= 2 * 4096), "only the first two pieces fit");
+});
+
 test("a city without streets has no graph", () => {
-  assert.equal(new GraphBuilder().finish(), null);
+  assert.equal(new GraphBuilder(code, 1).finish(), null);
 });
 
 test("streets arriving one at a time are cut where they cross", () => {
   const n = 200;
-  const b = new GraphBuilder();
+  const b = new GraphBuilder(code, 2);
   for (let i = 0; i < n; i++) {
     const at = 11 + i * 20;
     b.add(0, 0, lines([[0, at, 4090, at]]));

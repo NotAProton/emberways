@@ -6,7 +6,8 @@
 	"engines": { "node": ">=24" },
 	"scripts": {
 		"cities": "node scripts/build-cities.ts",
-		"wasm": "pnpm --package=assemblyscript@0.28.21 dlx asc src/wasm/tile.ts -o src/shared/tile.wasm -Osize --noAssert --runtime stub --use abort=",
+		"wasm": "pnpm run asc src/wasm/tile.ts -o src/shared/tile.wasm && pnpm run asc src/wasm/graph.ts -o src/engine/graph.wasm",
+		"asc": "pnpm --package=assemblyscript@0.28.21 dlx asc -Osize --noAssert --runtime stub --use abort=",
 		"dev": "cf dev",
 		"build": "cf build",
 		"deploy": "cf deploy",

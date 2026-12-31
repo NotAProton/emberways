@@ -110,7 +110,6 @@ async function open(next: City, wantedSpan = spanFor(next.pop)): Promise<void> {
   label.textContent = next.name;
   // The demo behind the search box keeps the page's own title, which is what search engines index.
   if (!attract) entitle();
-  send({ t: "reset", gen });
   say("Loading streets");
   await fill();
 }
@@ -123,16 +122,18 @@ function entitle(): void {
 async function fill(): Promise<void> {
   const mine = gen;
   const tiles = layout().filter((t) => !loaded.has(`${t.x},${t.y}`));
+  send({ t: "reset", gen, tiles: tiles.length });
   wake();
   if (!tiles.length) return;
   for (const t of tiles) loaded.add(`${t.x},${t.y}`);
   const failed = await loader.load(gen, tiles);
   if (mine !== gen) return;
-  if (failed === tiles.length) {
-    say("The streets did not load.", [["Try again", () => void open(city, span)]]);
-    return;
-  }
-  send({ t: "build", gen });
+  if (failed === tiles.length) missing();
+  else send({ t: "build", gen });
+}
+
+function missing(): void {
+  say("The streets did not load.", [["Try again", () => void open(city, span)]]);
 }
 
 let resizeTimer = 0;
@@ -471,6 +472,10 @@ worker.onmessage = ({ data: m }: MessageEvent<FromWorker>) => {
       loader.onDirect(m.ok);
       break;
     case "graph":
+      if (m.nodes === null) {
+        missing();
+        break;
+      }
       if (!m.nodes) {
         say("There are no streets here to search. Try another city.");
         break;

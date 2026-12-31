@@ -1,8 +1,9 @@
 import { TileStream, ZOOM, type Lines } from "../shared/roads.ts";
-import wasmUrl from "../shared/tile.wasm?url";
+import tileUrl from "../shared/tile.wasm?url";
 import { loadTransform } from "../shared/transform.ts";
 import { astar } from "./astar.ts";
 import { GraphBuilder, type Graph } from "./graph.ts";
+import graphUrl from "./graph.wasm?url";
 import type { FromWorker, Spot, ToWorker } from "./protocol.ts";
 import { buildTimeline } from "./timeline.ts";
 
@@ -10,6 +11,7 @@ const post = (m: FromWorker, transfer: Transferable[] = []) =>
   (self as unknown as { postMessage(m: FromWorker, t: Transferable[]): void }).postMessage(m, transfer);
 
 let gen = -1;
+let tiles = 0; // in the current view
 let builder: GraphBuilder | undefined;
 let waiting: { x: number; y: number; lines: Lines }[] = [];
 let streams = new Map<number, TileStream>();
@@ -31,20 +33,59 @@ function accept(x: number, y: number, lines: Lines): void {
   if (q) post({ t: "roads", gen, x, y, rank, seg }, [seg.buffer]);
 }
 
+async function load(path: string, tries = 3): Promise<WebAssembly.Module> {
+  try {
+    // This worker runs from a blob, so relative addresses need the page's origin.
+    const res = await fetch(new URL(path, location.origin));
+    if (!res.ok) throw new Error(String(res.status));
+    return await WebAssembly.compile(await res.arrayBuffer());
+  } catch (error) {
+    if (tries <= 1) throw error;
+    await new Promise((done) => setTimeout(done, 300));
+    return load(path, tries - 1);
+  }
+}
+
+/** Starts downloading with the worker, and again for a new city if that failed. */
+let code: Promise<WebAssembly.Module> | undefined;
+function graphCode(): Promise<WebAssembly.Module> {
+  code ??= load(graphUrl);
+  code.catch(() => (code = undefined));
+  return code;
+}
+graphCode();
+
 /** Adds one waiting piece to the graph. Pieces take turns with newly arrived tiles. */
 const turn = new MessageChannel();
-turn.port1.onmessage = () => {
-  const part = waiting.shift();
-  if (part) (builder ??= new GraphBuilder()).add(part.x, part.y, part.lines);
+turn.port1.onmessage = async () => {
+  const module = await graphCode().catch(() => null);
+  if (!module || !waiting.length) return;
+  addTo(module, waiting.shift()!);
   if (waiting.length) turn.port2.postMessage(0);
 };
 
-function build(): void {
-  builder ??= new GraphBuilder();
-  for (const { x, y, lines } of waiting) builder.add(x, y, lines);
+function addTo(module: WebAssembly.Module, { x, y, lines }: (typeof waiting)[number]): void {
+  builder ??= new GraphBuilder(module, tiles);
+  builder.add(x, y, lines);
+}
+
+async function build(): Promise<void> {
+  const mine = gen;
+  let nodes: number | null = null;
+  try {
+    const module = await graphCode();
+    if (mine !== gen) return;
+    for (const part of waiting) addTo(module, part);
+    graph = builder?.finish() ?? null;
+    nodes = graph?.nodes ?? 0;
+  } catch (error) {
+    // No code, or not enough memory for a city this size.
+    console.error(error);
+    if (mine !== gen) return;
+    builder = undefined;
+  }
   waiting = [];
-  graph = builder.finish();
-  builder = undefined;
+  post({ t: "graph", gen, nodes });
 }
 
 /** Closest junction that can reach the rest of the city. */
@@ -125,11 +166,7 @@ async function direct(m: Extract<ToWorker, { t: "direct" }>): Promise<void> {
     source ??= fetch("https://tiles.openfreemap.org/planet")
       .then((r) => r.json())
       .then((j: { tiles: string[] }) => j.tiles[0]!);
-    // This worker runs from a blob, so relative addresses need the page's origin.
-    transform ??= fetch(new URL(wasmUrl, location.origin))
-      .then((r) => r.arrayBuffer())
-      .then((b) => WebAssembly.compile(b))
-      .then(loadTransform);
+    transform ??= load(tileUrl).then(loadTransform);
     const [template, roadsFromMvt] = await Promise.all([source, transform]);
     const url = template.replace("{z}", `${ZOOM}`).replace("{x}", `${m.tx}`).replace("{y}", `${m.ty}`);
     const res = await fetch(url);
@@ -148,7 +185,9 @@ async function direct(m: Extract<ToWorker, { t: "direct" }>): Promise<void> {
 self.onmessage = ({ data: m }: MessageEvent<ToWorker>) => {
   if (m.t === "reset") {
     gen = m.gen;
-    builder = undefined;
+    tiles = m.tiles;
+    if (builder && builder.tiles >= tiles) builder.reset();
+    else builder = undefined;
     waiting = [];
     streams = new Map();
     graph = null;
@@ -167,8 +206,7 @@ self.onmessage = ({ data: m }: MessageEvent<ToWorker>) => {
       void direct(m);
       break;
     case "build":
-      build();
-      post({ t: "graph", gen, nodes: graph?.nodes ?? 0 });
+      void build();
       break;
     case "pick":
       post({ t: "pick", gen, id: m.id, spot: graph ? nearest(graph, m.x, m.y) : null });

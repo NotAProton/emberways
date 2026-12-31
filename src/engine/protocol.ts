@@ -1,6 +1,7 @@
 /** Messages between the page and the compute worker. Coordinates are world units. */
 export type ToWorker =
-  | { t: "reset"; gen: number }
+  /** A new city, seen through this many tiles. */
+  | { t: "reset"; gen: number; tiles: number }
   | { t: "chunk"; gen: number; x: number; y: number; bytes: Uint8Array<ArrayBuffer> }
   /** Fetch a tile straight from the source when our edge could not provide it. */
   | { t: "direct"; gen: number; x: number; y: number; tx: number; ty: number }
@@ -32,7 +33,8 @@ export interface Route {
 export type FromWorker =
   | { t: "roads"; gen: number; x: number; y: number; rank: number; seg: Uint16Array<ArrayBuffer> }
   | { t: "direct"; gen: number; ok: boolean }
-  | { t: "graph"; gen: number; nodes: number }
+  /** nodes is null when the graph could not be built. */
+  | { t: "graph"; gen: number; nodes: number | null }
   | { t: "pick"; gen: number; id: number; spot: Spot | null }
   | { t: "random"; gen: number; id: number; spots: [Spot, Spot] | null }
   | { t: "route"; gen: number; id: number; route: Route | null };
