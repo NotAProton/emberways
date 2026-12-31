@@ -18,10 +18,13 @@ const RANK: Record<string, number> = {
 
 const text = new TextDecoder();
 
+/** Collects one rank's lines in flat arrays that grow by doubling. */
 class Sink {
-  xy: number[] = [];
-  start: number[] = [];
-  elevated: number[] = [];
+  private xy = new Uint16Array(4096);
+  private start = new Uint32Array(512);
+  private elevated = new Uint8Array(512);
+  private n = 0; // values in xy
+  private count = 0; // lines
   private lx = -1;
   private ly = -1;
   private open = false;
@@ -29,13 +32,28 @@ class Sink {
   /** Appends a clipped segment, extending the current line when it is continuous. */
   segment(ax: number, ay: number, bx: number, by: number, elevated: number): void {
     if (ax === bx && ay === by) return;
+    if (this.n + 4 > this.xy.length) {
+      const xy = new Uint16Array(this.xy.length * 2);
+      xy.set(this.xy);
+      this.xy = xy;
+    }
     if (!this.open || ax !== this.lx || ay !== this.ly) {
-      this.start.push(this.xy.length >> 1);
-      this.elevated.push(elevated);
-      this.xy.push(ax, ay);
+      if (this.count + 1 === this.elevated.length) {
+        const start = new Uint32Array(this.count * 2 + 2);
+        const up = new Uint8Array(this.count * 2 + 2);
+        start.set(this.start);
+        up.set(this.elevated);
+        this.start = start;
+        this.elevated = up;
+      }
+      this.start[this.count] = this.n >> 1;
+      this.elevated[this.count++] = elevated;
+      this.xy[this.n++] = ax;
+      this.xy[this.n++] = ay;
       this.open = true;
     }
-    this.xy.push(bx, by);
+    this.xy[this.n++] = bx;
+    this.xy[this.n++] = by;
     this.lx = bx;
     this.ly = by;
   }
@@ -43,12 +61,12 @@ class Sink {
     this.open = false;
   }
   lines(rank: number): Lines {
-    this.start.push(this.xy.length >> 1);
+    this.start[this.count] = this.n >> 1;
     return {
       rank,
-      xy: Uint16Array.from(this.xy),
-      start: Uint32Array.from(this.start),
-      elevated: Uint8Array.from(this.elevated),
+      xy: this.xy.subarray(0, this.n),
+      start: this.start.subarray(0, this.count + 1),
+      elevated: this.elevated.subarray(0, this.count),
     };
   }
 }
