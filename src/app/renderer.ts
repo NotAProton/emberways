@@ -67,8 +67,12 @@ const LONGEST = 0.75; // seconds a single street can take to burn
 export class Renderer {
   readonly gl: WebGL2RenderingContext;
   private readonly canvas: HTMLCanvasElement;
-  private p!: Record<"map" | "fire" | "field" | "soften" | "core" | "gather" | "down" | "up" | "final" | "dot", Program>;
+  private linking: [string, WebGLProgram][] = [];
+  private p: Record<"map" | "fire" | "field" | "soften" | "core" | "gather" | "down" | "up" | "final" | "dot", Program> = {} as never;
+  /** Shaders compile in the background; nothing can be drawn before this is true. */
+  ready = false;
   private deep = false;
+  private parallel = false;
   private empty!: WebGLVertexArrayObject;
 
   private map!: Target; // unexplored streets
@@ -120,14 +124,15 @@ export class Renderer {
     const { gl } = this;
     // Without float targets, 10-bit colour still avoids visible banding.
     this.deep = !!gl.getExtension("EXT_color_buffer_float") || !!gl.getExtension("EXT_color_buffer_half_float");
-    gl.getExtension("KHR_parallel_shader_compile");
+    this.parallel = !!gl.getExtension("KHR_parallel_shader_compile");
     // Start every compile before waiting on any, so drivers can run them in parallel.
     const src = {
       map: [S.mapVs, S.mapFs], fire: [S.fireVs, S.fireFs], field: [S.fieldVs, S.fieldFs],
       soften: [S.quadVs, S.softenFs], core: [S.fieldVs, S.coreFs], gather: [S.quadVs, S.gatherFs], down: [S.quadVs, S.downFs],
       up: [S.quadVs, S.upFs], final: [S.quadVs, S.finalFs], dot: [S.dotVs, S.dotFs],
     } as const;
-    const started = Object.entries(src).map(([name, [vs, fs]]) => {
+    this.ready = false;
+    this.linking = Object.entries(src).map(([name, [vs, fs]]) => {
       const id = gl.createProgram();
       for (const [type, text] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]] as const) {
         const sh = gl.createShader(type)!;
@@ -136,23 +141,8 @@ export class Renderer {
         gl.attachShader(id, sh);
       }
       gl.linkProgram(id);
-      return [name, id] as const;
+      return [name, id];
     });
-    this.p = Object.fromEntries(
-      started.map(([name, id]) => {
-        if (!gl.getProgramParameter(id, gl.LINK_STATUS) && !gl.isContextLost()) {
-          const logs = gl.getAttachedShaders(id)!.map((s) => gl.getShaderInfoLog(s));
-          throw new Error(`${name}: ${gl.getProgramInfoLog(id)} ${logs.join(" ")}`);
-        }
-        const u: Program["u"] = {};
-        const n = gl.getProgramParameter(id, gl.ACTIVE_UNIFORMS) ?? 0;
-        for (let i = 0; i < n; i++) {
-          const key = gl.getActiveUniform(id, i)!.name;
-          u[key] = gl.getUniformLocation(id, key)!;
-        }
-        return [name, { id, u }];
-      }),
-    ) as Renderer["p"];
 
     gl.disable(gl.DITHER);
     this.empty = gl.createVertexArray();
@@ -176,6 +166,28 @@ export class Renderer {
     this.blur = [];
     this.map = this.cold = this.live = this.near = this.field = undefined!;
     if (this.cssW > 1) this.allocate();
+  }
+
+  /** Collects finished programs without ever stalling the page on the compiler. */
+  private link(): boolean {
+    const { gl } = this;
+    const COMPLETION_STATUS = 0x91b1;
+    if (this.parallel && this.linking.some(([, id]) => !gl.getProgramParameter(id, COMPLETION_STATUS))) return false;
+    for (const [name, id] of this.linking) {
+      if (!gl.getProgramParameter(id, gl.LINK_STATUS)) {
+        if (gl.isContextLost()) return false;
+        const logs = gl.getAttachedShaders(id)!.map((s) => gl.getShaderInfoLog(s));
+        throw new Error(`${name}: ${gl.getProgramInfoLog(id)} ${logs.join(" ")}`);
+      }
+      const u: Program["u"] = {};
+      const n = gl.getProgramParameter(id, gl.ACTIVE_UNIFORMS) as number;
+      for (let i = 0; i < n; i++) {
+        const key = gl.getActiveUniform(id, i)!.name;
+        u[key] = gl.getUniformLocation(id, key)!;
+      }
+      this.p[name as keyof Renderer["p"]] = { id, u };
+    }
+    return (this.ready = true);
   }
 
   resize(cssW: number, cssH: number, dpr: number): void {
@@ -496,16 +508,19 @@ export class Renderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 3);
   }
 
-  /** Runs each program once so the first real frame does not pay for driver warm-up. */
-  warm(): void {
-    if (!this.route) return;
-    this.drawField();
-    this.drawFire(0.001);
+  /**
+   * Draws one hidden frame of everything: drivers finish compiling a shader the first
+   * time it is used with a given target, and that must not happen during the reveal.
+   */
+  warm(now: number): void {
+    if (!this.route || !this.ready) return;
+    this.draw(now, { burn: 0.001, reveal: 1, ember: 0.5, fade: 1, dots: [{ x: 0, y: 0, flare: 1, alpha: 0 }] });
+    this.burn(this.cold, 0, 1, -1);
   }
 
   draw(now: number, f: Frame): void {
     const { gl } = this;
-    if (!this.map || gl.isContextLost()) return;
+    if (!this.map || gl.isContextLost() || (!this.ready && !this.link())) return;
     this.drawMap(now);
     const fire = this.route !== null && f.burn >= 0;
     if (fire) this.drawFire(f.burn);

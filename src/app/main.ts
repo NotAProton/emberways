@@ -27,6 +27,9 @@ const FAMOUS: City[] = [
   { name: "Mumbai", region: "Maharashtra, India", lat: 19.0728, lon: 72.8826, pop: 12_600_000 },
 ];
 
+// Show the words first. Starting WebGL can take a while on a cold GPU process.
+await new Promise<void>((done) => requestAnimationFrame(() => setTimeout(done)));
+
 let renderer: Renderer;
 try {
   renderer = new Renderer(canvas);
@@ -60,6 +63,7 @@ let encoreTimer = 0;
 let mapFade = 0;
 const pace = new Pace();
 const bench = params.has("bench");
+if (bench) Object.assign(window, { __renderer: renderer });
 
 // --- layout ---------------------------------------------------------------------
 
@@ -230,7 +234,7 @@ function ignite(r: Route): void {
   renderer.setRoute(r);
   renderer.look(camera.now);
   // Let the goal marker land first; the driver warms up behind its flare.
-  renderer.warm();
+  renderer.warm(performance.now());
   burn = -Math.max(0.05, 0.75 - (performance.now() - picks[1]!.born) / 1000);
   if (bench) pace.log = [];
   if (!attract) say("", [["Skip", skip]]);
@@ -394,9 +398,9 @@ function frame(now: number): void {
   const dt = Math.min(ms, 60) / 1000;
   let busy = false;
 
-  if (camera.step(dt || 1 / 60) || renderer.settling) busy = true;
+  if (camera.step(dt || 1 / 60) || renderer.settling || !renderer.ready) busy = true;
   renderer.follow(camera.now);
-  if (mapFade < 1) {
+  if (mapFade < 1 && renderer.ready) {
     mapFade = Math.min(1, mapFade + dt / 0.5);
     busy = true;
   }
