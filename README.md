@@ -20,10 +20,10 @@ The first `dev` or `build` downloads GeoNames and generates the search index in 
 
 | Step | Where | What |
 |---|---|---|
-| Page | Worker | Injects the visitor's city and preloads its four centre tiles from the response headers. Script, styles and compute worker are inlined: about 21 KB compressed, one request. |
+| Page | Worker | Injects the visitor's city and preloads its four centre tiles from the response headers. Script, styles and compute worker are inlined: about 20 KB compressed, one request. |
 | Search | Static assets | A prefix trie of small JSON files. One request per query, no Worker involved. |
-| Roads | Worker, `Tiles` entrypoint | Reads one z12 OpenFreeMap vector tile and repacks its drivable roads as delta-coded lines, main roads first. Workers Cache keeps the result for 30 days across deploys. |
-| Graph | Browser worker | Rebuilds junctions from line geometry: splits crossings, joins loose ends, keeps bridges separate. |
+| Roads | Worker, `Tiles` entrypoint | Reads one z12 OpenFreeMap vector tile and, in WebAssembly, repacks its drivable roads as delta-coded lines, main roads first. Workers Cache keeps the result for 30 days across deploys. |
+| Graph | Browser worker | Rebuilds junctions from line geometry in WebAssembly while tiles are still arriving: splits crossings, joins loose ends, keeps bridges separate. |
 | Search run | Browser worker | A* on street length, then a timeline of when each street ignites. |
 | Drawing | WebGL2 | See below. |
 
@@ -38,6 +38,12 @@ If the tile endpoint fails, the browser reads OpenFreeMap directly and builds th
 - If the GPU still cannot keep up, resolution drops a step, and returns if that did not help.
 
 Add `?bench` to the address to log frame times after each burn.
+
+### Changing the WebAssembly
+
+The tile transform and the graph builder are AssemblyScript, in `src/wasm/`. The compiled files are committed so that nothing needs the compiler to build the site. After editing the source, run `pnpm wasm` and commit the result: nothing else will notice that they are out of date.
+
+They are WebAssembly because each runs once, cold, where JavaScript has not been optimised yet. A* itself was no faster that way, so it stayed in TypeScript.
 
 ### Changing the tile format
 
