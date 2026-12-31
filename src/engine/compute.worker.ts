@@ -1,5 +1,6 @@
-import { roadsFromMvt } from "../shared/mvt.ts";
 import { TileStream, ZOOM, type Lines } from "../shared/roads.ts";
+import wasmUrl from "../shared/tile.wasm?url";
+import { loadTransform } from "../shared/transform.ts";
 import { astar } from "./astar.ts";
 import { GraphBuilder, type Graph } from "./graph.ts";
 import type { FromWorker, Spot, ToWorker } from "./protocol.ts";
@@ -115,6 +116,7 @@ function thin(p: Float32Array, tolerance: number): Float32Array<ArrayBuffer> {
 }
 
 let source: Promise<string> | undefined;
+let transform: Promise<ReturnType<typeof loadTransform>> | undefined;
 
 async function direct(m: Extract<ToWorker, { t: "direct" }>): Promise<void> {
   let ok = false;
@@ -122,7 +124,13 @@ async function direct(m: Extract<ToWorker, { t: "direct" }>): Promise<void> {
     source ??= fetch("https://tiles.openfreemap.org/planet")
       .then((r) => r.json())
       .then((j: { tiles: string[] }) => j.tiles[0]!);
-    const url = (await source).replace("{z}", `${ZOOM}`).replace("{x}", `${m.tx}`).replace("{y}", `${m.ty}`);
+    // This worker runs from a blob, so relative addresses need the page's origin.
+    transform ??= fetch(new URL(wasmUrl, location.origin))
+      .then((r) => r.arrayBuffer())
+      .then((b) => WebAssembly.compile(b))
+      .then(loadTransform);
+    const [template, roadsFromMvt] = await Promise.all([source, transform]);
+    const url = template.replace("{z}", `${ZOOM}`).replace("{x}", `${m.tx}`).replace("{y}", `${m.ty}`);
     const res = await fetch(url);
     if (res.ok || res.status === 404) {
       const mvt = res.ok ? new Uint8Array(await res.arrayBuffer()) : new Uint8Array(0);
@@ -131,7 +139,7 @@ async function direct(m: Extract<ToWorker, { t: "direct" }>): Promise<void> {
       ok = true;
     }
   } catch {
-    source = undefined;
+    source = transform = undefined;
   }
   if (m.gen === gen) post({ t: "direct", gen, ok });
 }
